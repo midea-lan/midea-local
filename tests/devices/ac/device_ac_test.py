@@ -1194,6 +1194,26 @@ class TestMideaACDevice:
             message = mock_build_send.call_args[0][0]
             assert message.target_temperature == expected_step_half
 
+    @pytest.mark.parametrize(
+        ("fahrenheit", "celsius"),
+        [
+            pytest.param(73, 23.0, id="73F"),
+            pytest.param(74, 23.5, id="74F"),
+            pytest.param(75, 24.0, id="75F"),
+        ],
+    )
+    def test_set_target_temperature_fahrenheit_half_step(
+        self,
+        fahrenheit: int,
+        celsius: float,
+    ) -> None:
+        """Fahrenheit targets keep the half-degree bit without half_degree_steps."""
+        self.device._attributes[DeviceAttributes.temp_fahrenheit] = True
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature((fahrenheit - 32) / 1.8, "auto")
+            message = mock_build_send.call_args[0][0]
+            assert message.target_temperature == celsius
+
     def test_process_message_ignores_stale_c0_temperatures_after_new_protocol(
         self,
     ) -> None:
