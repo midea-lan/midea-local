@@ -1345,9 +1345,13 @@ class MideaACDevice(MideaClimateDevice):
         message: MessageSubProtocolSet | MessageGeneralSet = (
             self._make_message_uniq_set()
         )
-        message.target_temperature = (
-            round(target_temperature / self.temperature_step) * self.temperature_step
+        # Fahrenheit targets map to 0.5 °C steps regardless of half_degree_steps
+        step = (
+            TEMPERATURE_STEP_HALF
+            if self._attributes[DeviceAttributes.temp_fahrenheit]
+            else self.temperature_step
         )
+        message.target_temperature = round(target_temperature / step) * step
         if hvac_mode is not None:
             message.power = hvac_mode != DeviceHVACMode.OFF
             message.mode = hvac_mode
