@@ -1,5 +1,18 @@
 # Changelog
 
+## [15.4.0](https://github.com/midea-lan/midea-local/compare/v15.3.0...v15.4.0) (2026-11-30)
+
+
+### Features
+
+* **a1:** expose error code from status byte 21 ([#1100](https://github.com/midea-lan/midea-local/issues/1100)) ([6c181e2](https://github.com/midea-lan/midea-local/commit/6c181e267710e663ec622d4f7b16d6074a95f350)), closes [#1092](https://github.com/midea-lan/midea-local/issues/1092)
+
+
+### Bug Fixes
+
+* **ac:** keep half-degree step for Fahrenheit target temperature ([#1104](https://github.com/midea-lan/midea-local/issues/1104)) ([047c9a6](https://github.com/midea-lan/midea-local/commit/047c9a6130818f3de78fa7f900fa0b08cab70755))
+* **deps:** update dependency platformdirs to v4.14.9 ([#1101](https://github.com/midea-lan/midea-local/issues/1101)) ([abdec80](https://github.com/midea-lan/midea-local/commit/abdec809243923a4463d34f77b4d38bb5083d5f8))
+
 ## [15.3.0](https://github.com/midea-lan/midea-local/compare/v15.2.1...v15.3.0) (2026-11-25)
 
 
