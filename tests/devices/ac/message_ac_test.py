@@ -2010,6 +2010,21 @@ class TestMessageACResponse:
         assert hasattr(response, "pmv")
         assert response.pmv == -3.5
 
+    def test_message_query_c0_error_code(self) -> None:
+        """Test error_code parsed from C0 body byte 16."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[16] = 0x19
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "error_code")
+        assert response.error_code == 0x19
+
+        body[16] = 0x00
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "error_code")
+        assert response.error_code == 0
+
     def test_message_b1_error_code(self) -> None:
         """Test error_code parsed from B1 response."""
         self.header[9] = 0x03
