@@ -89,6 +89,10 @@ class MideaA1Device(MideaDevice):
         exceptions = A1_EXCEPTIONS.get(str(self.model), {})
         self._speeds = exceptions.get("speeds", self._default_speeds)
         self._modes = exceptions.get("modes", self._default_modes)
+        self._tank_level = exceptions.get("tank_level", True)
+        if not self._tank_level:
+            del self._attributes[DeviceAttributes.tank]
+            del self._attributes[DeviceAttributes.tank_full]
         self._settable_attributes.extend(
             [
                 DeviceAttributes.power,
@@ -151,7 +155,7 @@ class MideaA1Device(MideaDevice):
         )
         # tank_full is derived from tank/water_level_set, not reported directly;
         # recompute it once whenever any attribute in this message changed.
-        if new_status:
+        if new_status and self._tank_level:
             tank = self._attributes[DeviceAttributes.tank]
             water_level = int(self._attributes[DeviceAttributes.water_level_set])
             tank_full_calculated = tank >= water_level if bool(tank) else False
