@@ -347,8 +347,13 @@ class MideaACDevice(MideaClimateDevice):
         )
         self._fresh_air_version: DeviceAttributes | None = None
         self._pending_self_clean: tuple[bool, float] | None = None
-        exceptions = AC_EXCEPTIONS.get(str(self.model), {})
-        self._temperature_step_exception: float = exceptions.get("temperature_step", 0)
+        self._exceptions = AC_EXCEPTIONS.get(
+            (str(self.model), None),
+            AC_EXCEPTIONS.get((str(self.model), self.subtype), {}),
+        )
+        self._temperature_step_exception: float = self._exceptions.get(
+            "temperature_step", 0
+        )
         self._used_subprotocol: bool = self._model_capabilities.uses_bb_protocol
         self._bb_sn8_flag: bool = False
         self._bb_timer: bool = False
@@ -356,13 +361,15 @@ class MideaACDevice(MideaClimateDevice):
         self._temperature_limits: dict[int, tuple[float, float]] | None = None
         # decoded B5 capability flags (accumulated across B5 frames)
         self._capabilities: dict[str, bool] = {}
-        self._attributes[DeviceAttributes.min_temperature] = exceptions.get(
+        self._attributes[DeviceAttributes.min_temperature] = self._exceptions.get(
             "min_temperature",
         )
-        self._attributes[DeviceAttributes.max_temperature] = exceptions.get(
+        self._attributes[DeviceAttributes.max_temperature] = self._exceptions.get(
             "max_temperature",
         )
-        self._power_analysis_method: int = exceptions.get("power_analysis_method", 1)
+        self._power_analysis_method: int = self._exceptions.get(
+            "power_analysis_method", 1
+        )
         # 0x7e temperature decoding is restricted to verified models.
         self._uses_new_protocol_temperature = (
             str(self.model) in NEW_PROTOCOL_TEMPERATURE_MODELS
@@ -979,9 +986,8 @@ class MideaACDevice(MideaClimateDevice):
         if message is not None and hasattr(message, "temperature_limits"):
             self._temperature_limits = message.temperature_limits
         b5 = self._b5_temperature_limits()
-        exceptions = AC_EXCEPTIONS.get(str(self.model), {})
-        minimum = exceptions.get("min_temperature", b5[0] if b5 else None)
-        maximum = exceptions.get("max_temperature", b5[1] if b5 else None)
+        minimum = self._exceptions.get("min_temperature", b5[0] if b5 else None)
+        maximum = self._exceptions.get("max_temperature", b5[1] if b5 else None)
         self._attributes[DeviceAttributes.min_temperature] = minimum
         self._attributes[DeviceAttributes.max_temperature] = maximum
         return {
