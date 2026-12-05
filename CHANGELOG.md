@@ -1,5 +1,13 @@
 # Changelog
 
+## [15.4.1](https://github.com/midea-lan/midea-local/compare/v15.4.0...v15.4.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **deps:** update dependency anyio to &gt;=4.16.0 ([#1022](https://github.com/midea-lan/midea-local/issues/1022)) ([fa8d840](https://github.com/midea-lan/midea-local/commit/fa8d840be6af11d1bddbd9ec2ef9188b4902cf3e))
+* **deps:** update dependency colorlog to &gt;=6.12.0 ([#1023](https://github.com/midea-lan/midea-local/issues/1023)) ([1d1e6a5](https://github.com/midea-lan/midea-local/commit/1d1e6a5840dd443161b214339596320051748ae8))
+
 ## [15.4.0](https://github.com/midea-lan/midea-local/compare/v15.3.0...v15.4.0) (2026-11-30)
 
 
