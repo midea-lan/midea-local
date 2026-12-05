@@ -12,9 +12,9 @@ class ClimateExceptions(TypedDict, total=False):
     power_analysis_method: int
 
 
-AC_EXCEPTIONS: dict[str, ClimateExceptions] = {
-    "00000Q16": {"power_analysis_method": 12},
-    "00000Q1B": {"power_analysis_method": 12},
-    "00000Q1F": {"power_analysis_method": 12},
+AC_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {
+    ("00000Q16", None): {"power_analysis_method": 12},
+    ("00000Q1B", None): {"power_analysis_method": 12},
+    ("00000Q1F", 44204): {"power_analysis_method": 12},
 }
 C3_EXCEPTIONS: dict[str, ClimateExceptions] = {}

@@ -169,43 +169,65 @@ class TestMideaACDevice:
 
         assert device.temperature_step == expected_step
 
-    def test_power_analysis_method_exception(self) -> None:
+    @pytest.mark.parametrize(
+        ("exceptions", "expected_power_analysis_method"),
+        [
+            pytest.param({}, PowerFormats.BCD, id="no_exceptions"),
+            pytest.param(
+                {("test_model", None): {"power_analysis_method": 12}},
+                PowerFormats.BINARY1,
+                id="no_subtype_exceptions",
+            ),
+            pytest.param(
+                {("test_model", 1): {"power_analysis_method": 12}},
+                PowerFormats.BINARY1,
+                id="exact_subtype_exception",
+            ),
+            pytest.param(
+                {("test_model", 2): {"power_analysis_method": 101}},
+                PowerFormats.BCD,
+                id="wrong_subtype_exception",
+            ),
+        ],
+    )
+    def test_power_analysis_method_exception(
+        self,
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
+        expected_power_analysis_method: PowerFormats,
+    ) -> None:
         """Test a model exception can select BCD energy with binary power."""
-        with patch.dict(
-            AC_EXCEPTIONS,
-            {"test_model": {"power_analysis_method": 101}},
-        ):
+        with patch.dict(AC_EXCEPTIONS, exceptions):
             device = self._make_device("test_model", 1)
 
-        assert device._power_analysis_method == PowerFormats.BCD_ENERGY_BINARY_POWER
+        assert device._power_analysis_method == expected_power_analysis_method
 
     @pytest.mark.parametrize(
         ("exceptions", "b5_electricity", "expected_energy", "expected_power"),
         [
             pytest.param({}, 1, 24.56, 5.0, id="no_energy_stats"),
             pytest.param(
-                {"test_model": {"power_analysis_method": 12}},
+                {("test_model", None): {"power_analysis_method": 12}},
                 None,
                 77.66,
                 8.0,
                 id="exception_without_b5",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 12}},
+                {("test_model", None): {"power_analysis_method": 12}},
                 3,
                 24.56,
                 5.0,
                 id="b5_bcd_over_binary_exception",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 101}},
+                {("test_model", None): {"power_analysis_method": 101}},
                 2,
                 24.56,
                 8.0,
                 id="bcd_exception_agrees_with_b5",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 2}},
+                {("test_model", None): {"power_analysis_method": 2}},
                 4,
                 776.6,
                 8.0,
@@ -215,7 +237,7 @@ class TestMideaACDevice:
     )
     def test_power_format_from_b5_energy_bcd(
         self,
-        exceptions: dict[str, ClimateExceptions],
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
         b5_electricity: int | None,
         expected_energy: float,
         expected_power: float,
