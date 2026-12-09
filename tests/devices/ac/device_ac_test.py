@@ -465,7 +465,7 @@ class TestMideaACDevice:
         [
             pytest.param({}, (None, None), (17.0, 30.0), id="b5"),
             pytest.param(
-                {"test_model": {"min_temperature": 16, "max_temperature": 28}},
+                {("test_model", None): {"min_temperature": 16, "max_temperature": 28}},
                 (16, 28),
                 (16, 28),
                 id="model_exception",
@@ -474,7 +474,7 @@ class TestMideaACDevice:
     )
     def test_temperature_limits_exception(
         self,
-        exceptions: dict[str, ClimateExceptions],
+        exceptions: dict[tuple[str, str | None], ClimateExceptions],
         initial_limits: tuple[float | None, float | None],
         b5_limits: tuple[float, float],
     ) -> None:

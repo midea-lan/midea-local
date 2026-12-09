@@ -59,8 +59,8 @@ def _c1_power_response(energy_data: bytearray) -> bytes:
         pytest.param(
             "00000Q1F",
             bytearray.fromhex("0000012c 00000000 00000000 002422"),
-            3.0,
-            925.0,
+            1.32,
+            242.2,
             id="00000Q1F",
         ),
         pytest.param("test_model", _Q11_ENERGY_DATA, 24.56, 5.0, id="default"),
