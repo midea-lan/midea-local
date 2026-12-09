@@ -1,5 +1,21 @@
 # Changelog
 
+## [15.5.0](https://github.com/midea-lan/midea-local/compare/v15.4.0...v15.5.0) (2026-12-09)
+
+
+### Features
+
+* **ac:** read error code from C0 status byte 16 ([#1114](https://github.com/midea-lan/midea-local/issues/1114)) ([e210717](https://github.com/midea-lan/midea-local/commit/e210717765781764ea63acd288b4784342e4605b))
+
+
+### Bug Fixes
+
+* **a1:** drop tank level for 00000Q1C, which always reports 0 ([#1115](https://github.com/midea-lan/midea-local/issues/1115)) ([07f9460](https://github.com/midea-lan/midea-local/commit/07f94606f3a6e4e5666713c122a175513f34c7b9))
+* **deps:** update dependency anyio to &gt;=4.16.0 ([#1022](https://github.com/midea-lan/midea-local/issues/1022)) ([fa8d840](https://github.com/midea-lan/midea-local/commit/fa8d840be6af11d1bddbd9ec2ef9188b4902cf3e))
+* **deps:** update dependency colorlog to &gt;=6.12.0 ([#1023](https://github.com/midea-lan/midea-local/issues/1023)) ([1d1e6a5](https://github.com/midea-lan/midea-local/commit/1d1e6a5840dd443161b214339596320051748ae8))
+* **deps:** update dependency platformdirs to v4.14.10 ([#1122](https://github.com/midea-lan/midea-local/issues/1122)) ([f22a0ef](https://github.com/midea-lan/midea-local/commit/f22a0efce6c140081e9f3855a06d00d154a09cb4))
+* update AC_EXCEPTIONS to use tuple keys for model and subtype ([#1112](https://github.com/midea-lan/midea-local/issues/1112)) ([c200845](https://github.com/midea-lan/midea-local/commit/c2008455fc42ac38e285f2358ca88b30b25b8c85))
+
 ## [15.4.0](https://github.com/midea-lan/midea-local/compare/v15.3.0...v15.4.0) (2026-11-30)
 
 
