@@ -1665,6 +1665,7 @@ class XC0MessageBody(XMessageBody):
                     byte_mask=0x0F,
                     transform_func=lambda x: x * 0.5 - 3.5,
                 ),
+                IntParser(DeviceAttributes.error_code, byte=16),
                 BoolParser(
                     DeviceAttributes.smart_eye,
                     byte=8,
