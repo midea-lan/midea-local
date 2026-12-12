@@ -84,6 +84,15 @@ XC1_GROUP_SEVEN_MIN_LENGTH = 12
 TEMP_INDOOR_OFFSET = 30
 TEMP_OUTDOOR_OFFSET = 50
 TEMP_DIVISOR = 2
+# Follow Me temperature report, as sent by the IR remote: no Lua reference, frame
+# from mill1000/midea-msmart#298, verified on 00000Q13 and 00000Q1F. A report turns
+# follow me on by itself; the unit only takes it while on, and goes back to its own
+# sensor ~7 min after the last report.
+FOLLOW_ME_FLAGS = 0x23
+FOLLOW_ME_TEMPERATURE_REPORT = 0x01
+FOLLOW_ME_BODY_LENGTH = 10
+FOLLOW_ME_MIN_TEMPERATURE = 0
+FOLLOW_ME_MAX_TEMPERATURE = 37
 # Indoor fan speed is reported in units of 8 RPM.
 XC1_FAN_SPEED_FACTOR = 8
 # Bit 4 of group 2 byte 8 indicates the condensate water pump is running.
@@ -615,6 +624,33 @@ class MessageToggleDisplay(MessageACBase):
                 0x00,
             ],
         )
+
+
+class MessageFollowMeTemperature(MessageACBase):
+    """AC message follow me temperature."""
+
+    _response_body_type = ListTypes.C0
+
+    def __init__(self, protocol_version: int, temperature: float) -> None:
+        """Initialize AC message follow me temperature."""
+        super().__init__(
+            protocol_version=protocol_version,
+            message_type=MessageType.query,
+            body_type=ListTypes.X41,
+        )
+        self.temperature = temperature
+        self.prompt_tone = False
+
+    @property
+    def _body(self) -> bytearray:
+        prompt_tone = 0x40 if self.prompt_tone else 0
+        body = bytearray(FOLLOW_ME_BODY_LENGTH)
+        body[0] = FOLLOW_ME_FLAGS | prompt_tone
+        body[2] = 0xFF
+        body[3] = FOLLOW_ME_TEMPERATURE_REPORT
+        # Byte 5, temperature in 0.5 °C steps, offset 50
+        body[4] = round(self.temperature * TEMP_DIVISOR) + TEMP_OUTDOOR_OFFSET
+        return body
 
 
 class MessageNewProtocolQuery(MessageACBase):

@@ -1,6 +1,7 @@
 """Midea local AC device."""
 
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -30,12 +31,15 @@ from midealocal.message import ListTypes
 
 from .message import (
     BCD_ENERGY_FORMATS,
+    FOLLOW_ME_MAX_TEMPERATURE,
+    FOLLOW_ME_MIN_TEMPERATURE,
     ACFanSpeed,
     ACSwingMode,
     DeviceAttributes,
     MessageACResponse,
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGeneralSet,
     MessageGroupOneQuery,
     MessageGroupSevenQuery,
@@ -1361,6 +1365,21 @@ class MideaACDevice(MideaClimateDevice):
         if hvac_mode is not None:
             message.power = hvac_mode != DeviceHVACMode.OFF
             message.mode = hvac_mode
+        self.build_send(message)
+
+    def send_follow_me_temperature(self, temperature: float) -> None:
+        """Midea AC device send follow me temperature."""
+        if not (
+            math.isfinite(temperature)
+            and FOLLOW_ME_MIN_TEMPERATURE <= temperature <= FOLLOW_ME_MAX_TEMPERATURE
+        ):
+            msg = f"[ac] Unsupported follow me temperature: {temperature}"
+            raise ValueError(msg)
+        message = MessageFollowMeTemperature(
+            self._message_protocol_version,
+            temperature,
+        )
+        message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
         self.build_send(message)
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:

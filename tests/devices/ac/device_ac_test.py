@@ -16,6 +16,7 @@ from midealocal.devices.ac import DeviceAttributes, MideaACDevice
 from midealocal.devices.ac.message import (
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGroupOneQuery,
     MessageGroupSevenQuery,
     MessageGroupThreeQuery,
@@ -71,6 +72,13 @@ _Q18_B5_REPLIES = (
 _Q18_B1_REPLY = bytes.fromhex(
     "aa3aac00000000000203b10a420000010118000000150000001700000164330000004b0000"
     "000a000001000900000100cd0000002c000000007a67",
+)
+
+# Captured from a 00000Q1F split unit: C0 reply to a follow me report of 20 °C
+# while running with follow me off; it reports the sent value as indoor
+# temperature and turns follow me on.
+_Q1F_FOLLOW_ME_REPLY = bytes.fromhex(
+    "aa28ac00000000000803c00181667f7f003f8000005a4a0500400000000000000001000000001b7344",
 )
 
 
@@ -269,6 +277,35 @@ class TestMideaACDevice:
 
         assert device.attributes[DeviceAttributes.total_energy_consumption] == 77.66
         assert device.attributes[DeviceAttributes.realtime_power] == 8.0
+
+    def test_send_follow_me_temperature(self) -> None:
+        """Test send follow me temperature."""
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.send_follow_me_temperature(21.5)
+            message = mock_build_send.call_args[0][0]
+            assert isinstance(message, MessageFollowMeTemperature)
+            assert message.temperature == 21.5
+            assert message.prompt_tone is True
+
+            self.device.set_attribute(DeviceAttributes.prompt_tone.value, False)
+            self.device.send_follow_me_temperature(21.5)
+            assert mock_build_send.call_args[0][0].prompt_tone is False
+
+    def test_follow_me_temperature_reply(self) -> None:
+        """Test follow me temperature reply."""
+        self.device.process_message(_Q1F_FOLLOW_ME_REPLY)
+        assert self.device.attributes[DeviceAttributes.indoor_temperature] == 20.0
+        assert self.device.attributes[DeviceAttributes.follow_me] is True
+
+    @pytest.mark.parametrize("temperature", [-0.5, 37.5, float("nan"), float("inf")])
+    def test_send_follow_me_temperature_out_of_range(self, temperature: float) -> None:
+        """Test send follow me temperature out of range."""
+        with (
+            patch.object(self.device, "build_send") as mock_build_send,
+            pytest.raises(ValueError, match="Unsupported follow me temperature"),
+        ):
+            self.device.send_follow_me_temperature(temperature)
+        mock_build_send.assert_not_called()
 
     def test_set_attribute(self) -> None:
         """Test set attribute."""
