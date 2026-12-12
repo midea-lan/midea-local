@@ -43,7 +43,10 @@ BB_SN8_FLAG_INDEX = 80
 BB_OUTDOOR_TEMPERATURE_HIGH_INDEX = 6
 BX_FILTER_STATUS_LENGTH = 5
 CONFORT_MODE_MIN_LENGTH = 16
-CONFORT_MODE_MIN_LENGTH2 = 23
+# C0 bodies end with a trailer byte and a CRC8, so byte 22 only carries the
+# comfort flag from 25 bytes on. Same rule as lua/ac/T_0000_AC_00000Q18_2023072401.lua
+# ("#binData >= 24" on a zero-based table).
+CONFORT_MODE_MIN_LENGTH2 = 25
 SMART_DRY_MIN_LENGTH = 20
 SWING_LR_MIN_LENGTH = 21
 FRESH_AIR_C0_MIN_LENGTH = 29
@@ -1752,6 +1755,9 @@ class XC0MessageBody(XMessageBody):
                 ),
             ],
         )
+        if len(body) < CONFORT_MODE_MIN_LENGTH2:
+            # Byte 22 is the frame trailer here, not the comfort flag.
+            self.comfort_mode = False
         self.indoor_temperature = self.parse_temperature(
             self.indoor_temperature_int,
             self.indoor_temperature_decimal,
