@@ -12,7 +12,7 @@ from midealocal.base_classes.climate import (
 )
 from midealocal.const import ProtocolVersion
 from midealocal.const.climate_exceptions import AC_EXCEPTIONS, ClimateExceptions
-from midealocal.devices.ac import DeviceAttributes, MideaACDevice
+from midealocal.devices.ac import DeviceAttributes, DeviceHVACMode, MideaACDevice
 from midealocal.devices.ac.message import (
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
@@ -459,6 +459,19 @@ class TestMideaACDevice:
             assert temp_message.power is True
             assert temp_message.mode == 2
             assert temp_message.target_temperature == 21
+
+    def test_set_temperature_with_mode_then_temperature_keeps_unit_on(self) -> None:
+        """Test a temperature write right after a power-on with a mode stays on."""
+        self.device._attributes[DeviceAttributes.power] = False
+        self.device._attributes[DeviceAttributes.mode] = 0
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature(21, "cool")
+            assert mock_build_send.call_args[0][0].power is True
+            self.device.set_raw_target_temperature(22, None)
+            message = mock_build_send.call_args[0][0]
+            assert message.power is True
+            assert message.mode == DeviceHVACMode.COOL
+            assert message.target_temperature == 22
 
     @pytest.mark.parametrize(
         ("exceptions", "initial_limits", "b5_limits"),
