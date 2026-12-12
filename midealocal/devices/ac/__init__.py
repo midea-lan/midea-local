@@ -131,6 +131,13 @@ AC_MODEL_CAPABILITIES = {
 # https://github.com/wuwentao/midea_ac_lan/issues/893
 NEW_PROTOCOL_TEMPERATURE_MODELS = frozenset({"22013279"})
 
+# Energy counters decoded from C1 group 0x44.
+ENERGY_COUNTER_ATTRIBUTES = (
+    DeviceAttributes.total_energy_consumption,
+    DeviceAttributes.total_operating_consumption,
+    DeviceAttributes.current_energy_consumption,
+)
+
 STALE_C0_TEMPERATURE_ATTRIBUTES = (
     DeviceAttributes.target_temperature,
     DeviceAttributes.indoor_temperature,
@@ -370,6 +377,9 @@ class MideaACDevice(MideaClimateDevice):
         self._power_analysis_method: int = self._exceptions.get(
             "power_analysis_method", 1
         )
+        if self._exceptions.get("energy_counters_unsupported", False):
+            for attr in ENERGY_COUNTER_ATTRIBUTES:
+                self._attributes.pop(attr, None)
         # 0x7e temperature decoding is restricted to verified models.
         self._uses_new_protocol_temperature = (
             str(self.model) in NEW_PROTOCOL_TEMPERATURE_MODELS
