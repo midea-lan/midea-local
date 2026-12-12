@@ -1381,6 +1381,10 @@ class MideaACDevice(MideaClimateDevice):
         )
         message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
         self.build_send(message)
+        # A running unit turns follow me on with the report; cache it so an
+        # immediate follow-up write doesn't send follow_me=False and turn it off.
+        if self._attributes[DeviceAttributes.power]:
+            self._attributes[DeviceAttributes.follow_me] = True
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:
         """Midea AC device set swing."""

@@ -291,6 +291,16 @@ class TestMideaACDevice:
             self.device.send_follow_me_temperature(21.5)
             assert mock_build_send.call_args[0][0].prompt_tone is False
 
+    @pytest.mark.parametrize("power", [True, False])
+    def test_send_follow_me_temperature_then_temperature(self, power: bool) -> None:
+        """Test follow me is kept by a write right after the report."""
+        self.device._attributes[DeviceAttributes.power] = power
+        self.device._attributes[DeviceAttributes.follow_me] = False
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.send_follow_me_temperature(20)
+            self.device.set_raw_target_temperature(21, None)
+            assert mock_build_send.call_args[0][0].follow_me is power
+
     def test_follow_me_temperature_reply(self) -> None:
         """Test follow me temperature reply."""
         self.device.process_message(_Q1F_FOLLOW_ME_REPLY)
