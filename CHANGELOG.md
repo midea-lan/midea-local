@@ -1,5 +1,19 @@
 # Changelog
 
+## [15.6.0](https://github.com/midea-lan/midea-local/compare/v15.5.0...v15.6.0) (2026-12-13)
+
+
+### Features
+
+* **ac:** send an external follow me temperature ([#1133](https://github.com/midea-lan/midea-local/issues/1133)) ([21a330f](https://github.com/midea-lan/midea-local/commit/21a330f9e53371667035b85b71c2a325cf11d785))
+
+
+### Bug Fixes
+
+* **ac:** cache the power-on from set_target_temperature ([#1134](https://github.com/midea-lan/midea-local/issues/1134)) ([e3b422b](https://github.com/midea-lan/midea-local/commit/e3b422b9b247d336ab7c2018ff8397d221b54122))
+* **ac:** do not expose the unusable 00000Q18 energy counters ([#1130](https://github.com/midea-lan/midea-local/issues/1130)) ([06f95a8](https://github.com/midea-lan/midea-local/commit/06f95a8da8887f7e9532618d3eb2e4feb8b0a242))
+* **ac:** do not read the C0 trailer byte as comfort mode ([#1129](https://github.com/midea-lan/midea-local/issues/1129)) ([350cce0](https://github.com/midea-lan/midea-local/commit/350cce00ac6ae40c29c83c335fe053ab0bfabb0b))
+
 ## [15.5.0](https://github.com/midea-lan/midea-local/compare/v15.4.0...v15.5.0) (2026-12-09)
 
 
