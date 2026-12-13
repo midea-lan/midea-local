@@ -168,6 +168,7 @@ class DeviceAttributes(StrEnum):
     swing_horizontal = "swing_horizontal"
     boost_mode = "boost_mode"
     follow_me = "follow_me"
+    follow_me_temperature = "follow_me_temperature"
     power_saving = "power_saving"
     smart_eye = "smart_eye"
     dry = "dry"

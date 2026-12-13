@@ -278,26 +278,29 @@ class TestMideaACDevice:
         assert device.attributes[DeviceAttributes.total_energy_consumption] == 77.66
         assert device.attributes[DeviceAttributes.realtime_power] == 8.0
 
-    def test_send_follow_me_temperature(self) -> None:
-        """Test send follow me temperature."""
+    def test_set_follow_me_temperature(self) -> None:
+        """Test set follow me temperature."""
         with patch.object(self.device, "build_send") as mock_build_send:
-            self.device.send_follow_me_temperature(21.5)
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 21.5)
             message = mock_build_send.call_args[0][0]
             assert isinstance(message, MessageFollowMeTemperature)
             assert message.temperature == 21.5
             assert message.prompt_tone is True
+            assert (
+                self.device.attributes[DeviceAttributes.follow_me_temperature] == 21.5
+            )
 
             self.device.set_attribute(DeviceAttributes.prompt_tone.value, False)
-            self.device.send_follow_me_temperature(21.5)
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 21.5)
             assert mock_build_send.call_args[0][0].prompt_tone is False
 
     @pytest.mark.parametrize("power", [True, False])
-    def test_send_follow_me_temperature_then_temperature(self, power: bool) -> None:
+    def test_set_follow_me_temperature_then_temperature(self, power: bool) -> None:
         """Test follow me is kept by a write right after the report."""
         self.device._attributes[DeviceAttributes.power] = power
         self.device._attributes[DeviceAttributes.follow_me] = False
         with patch.object(self.device, "build_send") as mock_build_send:
-            self.device.send_follow_me_temperature(20)
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 20)
             self.device.set_raw_target_temperature(21, None)
             assert mock_build_send.call_args[0][0].follow_me is power
 
@@ -308,14 +311,17 @@ class TestMideaACDevice:
         assert self.device.attributes[DeviceAttributes.follow_me] is True
 
     @pytest.mark.parametrize("temperature", [-0.5, 37.5, float("nan"), float("inf")])
-    def test_send_follow_me_temperature_out_of_range(self, temperature: float) -> None:
-        """Test send follow me temperature out of range."""
+    def test_set_follow_me_temperature_out_of_range(self, temperature: float) -> None:
+        """Test set follow me temperature out of range."""
         with (
             patch.object(self.device, "build_send") as mock_build_send,
             pytest.raises(ValueError, match="Unsupported follow me temperature"),
         ):
-            self.device.send_follow_me_temperature(temperature)
+            self.device.set_attribute(
+                DeviceAttributes.follow_me_temperature, temperature
+            )
         mock_build_send.assert_not_called()
+        assert self.device.attributes[DeviceAttributes.follow_me_temperature] is None
 
     def test_set_attribute(self) -> None:
         """Test set attribute."""

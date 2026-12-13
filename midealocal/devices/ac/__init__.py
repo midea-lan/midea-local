@@ -288,6 +288,7 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.aux_heating: False,
                 DeviceAttributes.boost_mode: False,
                 DeviceAttributes.follow_me: False,
+                DeviceAttributes.follow_me_temperature: None,
                 DeviceAttributes.power_saving: False,
                 DeviceAttributes.sleep_mode: False,
                 DeviceAttributes.frost_protect: False,
@@ -395,6 +396,7 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.aux_heating,
                 DeviceAttributes.boost_mode,
                 DeviceAttributes.follow_me,
+                DeviceAttributes.follow_me_temperature,
                 DeviceAttributes.power_saving,
                 DeviceAttributes.sleep_mode,
                 DeviceAttributes.frost_protect,
@@ -1214,6 +1216,26 @@ class MideaACDevice(MideaClimateDevice):
             message = self.make_message_set()
         return message
 
+    def _send_follow_me_temperature(self, value: bool | float | str) -> None:
+        """Midea AC device send follow me temperature."""
+        temperature = float(value)
+        if not (
+            math.isfinite(temperature)
+            and FOLLOW_ME_MIN_TEMPERATURE <= temperature <= FOLLOW_ME_MAX_TEMPERATURE
+        ):
+            msg = f"[ac] Unsupported follow me temperature: {value}"
+            raise ValueError(msg)
+        message = MessageFollowMeTemperature(
+            self._message_protocol_version,
+            temperature,
+        )
+        message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+        self.build_send(message)
+        # A running unit turns follow me on with the report; cache it so an
+        # immediate follow-up write doesn't send follow_me=False and turn it off.
+        if self._attributes[DeviceAttributes.power]:
+            self._attributes[DeviceAttributes.follow_me] = True
+
     @override
     def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea AC device set attribute."""
@@ -1265,6 +1287,9 @@ class MideaACDevice(MideaClimateDevice):
                 ):
                     message = MessageToggleDisplay(self._message_protocol_version)
                     message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+            elif attr == DeviceAttributes.follow_me_temperature:
+                self._send_follow_me_temperature(value)
+                return True
             elif self._model_capabilities.has_bb_fresh_air and attr in {
                 DeviceAttributes.fresh_air_power,
                 DeviceAttributes.fresh_air_fan_speed,
@@ -1366,25 +1391,6 @@ class MideaACDevice(MideaClimateDevice):
             message.power = hvac_mode != DeviceHVACMode.OFF
             message.mode = hvac_mode
         self.build_send(message)
-
-    def send_follow_me_temperature(self, temperature: float) -> None:
-        """Midea AC device send follow me temperature."""
-        if not (
-            math.isfinite(temperature)
-            and FOLLOW_ME_MIN_TEMPERATURE <= temperature <= FOLLOW_ME_MAX_TEMPERATURE
-        ):
-            msg = f"[ac] Unsupported follow me temperature: {temperature}"
-            raise ValueError(msg)
-        message = MessageFollowMeTemperature(
-            self._message_protocol_version,
-            temperature,
-        )
-        message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
-        self.build_send(message)
-        # A running unit turns follow me on with the report; cache it so an
-        # immediate follow-up write doesn't send follow_me=False and turn it off.
-        if self._attributes[DeviceAttributes.power]:
-            self._attributes[DeviceAttributes.follow_me] = True
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:
         """Midea AC device set swing."""
