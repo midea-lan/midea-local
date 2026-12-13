@@ -779,6 +779,7 @@ class BodyParser[T]:
         default_raw_value: int = 0,
         transform_func: Callable[[T], T] = lambda data: data,
         byte_mask: int | None = None,
+        trailer_length: int = 0,
     ) -> None:
         """Initialize a parser for one message-body attribute.
 
@@ -794,6 +795,9 @@ class BodyParser[T]:
             transform_func: Callable invoked after raw decoding to convert the
                 value into its semantic representation.
             byte_mask: Optional bitmask applied to the final raw value.
+            trailer_length: Number of bytes at the end of the body that are not
+                payload, such as a CRC. A value that would overlap them is treated
+                as missing.
 
         Raises:
             ValueError: If the parser length is negative or the bit index falls
@@ -808,6 +812,7 @@ class BodyParser[T]:
         self._default_raw_value = default_raw_value
         self._transform_func = transform_func
         self._byte_mask = byte_mask
+        self._trailer_length = trailer_length
         if length_in_bytes < 0:
             raise ValueError("Length in bytes must be a positive value.")
         if bit is not None and (bit < 0 or bit >= length_in_bytes * 8):
@@ -818,7 +823,8 @@ class BodyParser[T]:
 
     def _get_raw_value(self, body: bytearray) -> int:
         """Get raw value from body."""
-        if len(body) < self._byte + self._length_in_bytes:
+        payload_length = len(body) - self._trailer_length
+        if payload_length < self._byte + self._length_in_bytes:
             if self._byte_mask is not None:
                 return self._default_raw_value & self._byte_mask
             return self._default_raw_value
@@ -892,6 +898,7 @@ class BoolParser(BodyParser[bool]):
         false_value: int = 0,
         default_value: bool = True,
         byte_mask: int | None = None,
+        trailer_length: int = 0,
     ) -> None:
         """Initialize a boolean parser.
 
@@ -904,9 +911,16 @@ class BoolParser(BodyParser[bool]):
             default_value: Boolean returned when decoding does not match either
                 expected value.
             byte_mask: Optional bitmask applied before comparing the raw value.
+            trailer_length: Number of non-payload bytes at the end of the body.
 
         """
-        super().__init__(name, byte, bit, byte_mask=byte_mask)
+        super().__init__(
+            name,
+            byte,
+            bit,
+            byte_mask=byte_mask,
+            trailer_length=trailer_length,
+        )
         self._true_value = true_value
         self._default_value = default_value
         self._false_value = false_value

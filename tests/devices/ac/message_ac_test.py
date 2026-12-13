@@ -2565,3 +2565,42 @@ class TestMessageGeneralSetAnion:
         msg = MessageGeneralSet(protocol_version=ProtocolVersion.V1)
         msg.anion = value
         assert msg._body[8] & 0x20 == expected_bit
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            "c000ab287f7f003c0000006b3d0000000000000000005531",
+            False,
+            id="captured_odd_trailer",
+        ),
+        pytest.param(
+            "c000ab287f7f003c0000006b3d000000000000000000f93d",
+            False,
+            id="captured_odd_trailer_2",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000ca34",
+            False,
+            id="captured_even_trailer",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000010400",
+            True,
+            id="flag_on",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000000400",
+            False,
+            id="flag_off",
+        ),
+    ],
+)
+def test_c0_comfort_mode_ignores_trailer(body: str, expected: bool) -> None:
+    """Test the trailer byte of short C0 bodies is not read as comfort mode."""
+    data = bytearray.fromhex(body)
+    header = bytearray([0xAA, 10 + len(data), 0xAC, 0, 0, 0, 0, 0, 3, 3])
+    response = MessageACResponse(header + data + bytearray([0x00]))
+
+    assert getattr(response, "comfort_mode") is expected  # noqa: B009

@@ -44,6 +44,7 @@ BB_OUTDOOR_TEMPERATURE_HIGH_INDEX = 6
 BX_FILTER_STATUS_LENGTH = 5
 CONFORT_MODE_MIN_LENGTH = 16
 CONFORT_MODE_MIN_LENGTH2 = 23
+C0_TRAILER_LENGTH = 2
 SMART_DRY_MIN_LENGTH = 20
 SWING_LR_MIN_LENGTH = 21
 FRESH_AIR_C0_MIN_LENGTH = 29
@@ -1775,7 +1776,12 @@ class XC0MessageBody(XMessageBody):
                     byte_mask=0x80,
                     true_value=0x80,
                 ),
-                BoolParser(DeviceAttributes.comfort_mode, byte=22, byte_mask=0x01),
+                BoolParser(
+                    DeviceAttributes.comfort_mode,
+                    byte=22,
+                    byte_mask=0x01,
+                    trailer_length=C0_TRAILER_LENGTH,
+                ),
                 BoolParser("smart_dry", byte=19, byte_mask=0x7F),
                 BoolParser("swing_lr_switch", byte=19, byte_mask=0x80, true_value=0x80),
                 BoolParser("swing_lr_value", byte=20, byte_mask=0x80, true_value=0x80),
