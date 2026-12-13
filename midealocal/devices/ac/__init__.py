@@ -1362,6 +1362,12 @@ class MideaACDevice(MideaClimateDevice):
             message.power = hvac_mode != DeviceHVACMode.OFF
             message.mode = hvac_mode
         self.build_send(message)
+        if hvac_mode is not None:
+            # Cache the power state like a mode change does (#495), so an
+            # immediate follow-up write doesn't send the stale one.
+            self._attributes[DeviceAttributes.power] = message.power
+            if message.power:
+                self._attributes[DeviceAttributes.mode] = hvac_mode
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:
         """Midea AC device set swing."""
