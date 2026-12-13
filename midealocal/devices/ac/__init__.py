@@ -1216,8 +1216,11 @@ class MideaACDevice(MideaClimateDevice):
             message = self.make_message_set()
         return message
 
-    def _send_follow_me_temperature(self, value: bool | float | str) -> None:
-        """Midea AC device send follow me temperature."""
+    def _make_follow_me_temperature_message(
+        self,
+        value: bool | float | str,
+    ) -> MessageFollowMeTemperature:
+        """Midea AC device make follow me temperature message."""
         temperature = float(value)
         if not (
             math.isfinite(temperature)
@@ -1230,11 +1233,11 @@ class MideaACDevice(MideaClimateDevice):
             temperature,
         )
         message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
-        self.build_send(message)
         # A running unit turns follow me on with the report; cache it so an
         # immediate follow-up write doesn't send follow_me=False and turn it off.
         if self._attributes[DeviceAttributes.power]:
             self._attributes[DeviceAttributes.follow_me] = True
+        return message
 
     @override
     def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
@@ -1242,6 +1245,7 @@ class MideaACDevice(MideaClimateDevice):
         # if nat a sensor
         message: (
             MessageToggleDisplay
+            | MessageFollowMeTemperature
             | MessageNewProtocolSet
             | MessageSubProtocolFreshAirSet
             | MessageSubProtocolSet
@@ -1288,8 +1292,7 @@ class MideaACDevice(MideaClimateDevice):
                     message = MessageToggleDisplay(self._message_protocol_version)
                     message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
             elif attr == DeviceAttributes.follow_me_temperature:
-                self._send_follow_me_temperature(value)
-                return True
+                message = self._make_follow_me_temperature_message(value)
             elif self._model_capabilities.has_bb_fresh_air and attr in {
                 DeviceAttributes.fresh_air_power,
                 DeviceAttributes.fresh_air_fan_speed,
