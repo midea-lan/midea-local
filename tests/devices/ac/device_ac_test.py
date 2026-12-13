@@ -473,6 +473,17 @@ class TestMideaACDevice:
             assert message.mode == DeviceHVACMode.COOL
             assert message.target_temperature == 22
 
+    def test_set_temperature_with_off_then_temperature_keeps_unit_off(self) -> None:
+        """Test a temperature write right after a power-off with a mode stays off."""
+        self.device._attributes[DeviceAttributes.power] = False
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature(21, "cool")
+            self.device.set_raw_target_temperature(21, "off")
+            self.device.set_raw_target_temperature(22, None)
+            message = mock_build_send.call_args[0][0]
+            assert message.power is False
+            assert self.device.attributes[DeviceAttributes.mode] == DeviceHVACMode.COOL
+
     @pytest.mark.parametrize(
         ("exceptions", "initial_limits", "b5_limits"),
         [
