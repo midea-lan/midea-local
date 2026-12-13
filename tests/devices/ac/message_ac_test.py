@@ -2542,7 +2542,6 @@ class TestMessageGeneralSetAnion:
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        # Captured from 00000Q18 (subtype 44204) units, only the trailer changes.
         pytest.param(
             "c000ab287f7f003c0000006b3d0000000000000000005531",
             False,
@@ -2558,7 +2557,6 @@ class TestMessageGeneralSetAnion:
             False,
             id="captured_even_trailer",
         ),
-        # One payload byte longer: byte 22 is the comfort flag (synthetic).
         pytest.param(
             "c000a9667f7f00300000006a3d000000000000000000010400",
             True,
