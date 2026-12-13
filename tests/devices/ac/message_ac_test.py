@@ -11,6 +11,7 @@ from midealocal.devices.ac.message import (
     MessageACBase,
     MessageACResponse,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGeneralSet,
     MessageGroupDataQuery,
     MessageGroupOneQuery,
@@ -307,6 +308,33 @@ class TestMessageHumidityQuery:
         msg = MessageHumidityQuery(protocol_version=ProtocolVersion.V1)
         expected_body = bytearray([0x41, 0x21, 0x01, 0x45, 0x00, 0x01])
         assert msg.body[:-1] == expected_body
+
+
+class TestMessageFollowMeTemperature:
+    """Test Message Follow Me Temperature."""
+
+    def test_follow_me_temperature_body(self) -> None:
+        """Test follow me temperature body."""
+        msg = MessageFollowMeTemperature(ProtocolVersion.V1, 23.5)
+        assert msg.message_type == MessageType.query
+        assert msg.body[:-2] == bytearray(
+            [0x41, 0x23, 0x00, 0xFF, 0x01, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00],
+        )
+        msg.prompt_tone = True
+        assert msg.body[1] == 0x23 | 0x40
+
+    @pytest.mark.parametrize(
+        ("temperature", "encoded"),
+        [(0, 50), (20.9, 92), (21.2, 92), (21.3, 93), (37, 124)],
+    )
+    def test_follow_me_temperature_rounding(
+        self,
+        temperature: float,
+        encoded: int,
+    ) -> None:
+        """Test follow me temperature rounding."""
+        msg = MessageFollowMeTemperature(ProtocolVersion.V1, temperature)
+        assert msg.body[5] == encoded
 
 
 class TestMessageToggleDisplay:

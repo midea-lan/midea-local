@@ -1,6 +1,7 @@
 """Midea local AC device."""
 
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -30,12 +31,15 @@ from midealocal.message import ListTypes
 
 from .message import (
     BCD_ENERGY_FORMATS,
+    FOLLOW_ME_MAX_TEMPERATURE,
+    FOLLOW_ME_MIN_TEMPERATURE,
     ACFanSpeed,
     ACSwingMode,
     DeviceAttributes,
     MessageACResponse,
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGeneralSet,
     MessageGroupOneQuery,
     MessageGroupSevenQuery,
@@ -284,6 +288,7 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.aux_heating: False,
                 DeviceAttributes.boost_mode: False,
                 DeviceAttributes.follow_me: False,
+                DeviceAttributes.follow_me_temperature: None,
                 DeviceAttributes.power_saving: False,
                 DeviceAttributes.sleep_mode: False,
                 DeviceAttributes.frost_protect: False,
@@ -391,6 +396,7 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.aux_heating,
                 DeviceAttributes.boost_mode,
                 DeviceAttributes.follow_me,
+                DeviceAttributes.follow_me_temperature,
                 DeviceAttributes.power_saving,
                 DeviceAttributes.sleep_mode,
                 DeviceAttributes.frost_protect,
@@ -1210,12 +1216,36 @@ class MideaACDevice(MideaClimateDevice):
             message = self.make_message_set()
         return message
 
+    def _make_follow_me_temperature_message(
+        self,
+        value: bool | float | str,
+    ) -> MessageFollowMeTemperature:
+        """Midea AC device make follow me temperature message."""
+        temperature = float(value)
+        if not (
+            math.isfinite(temperature)
+            and FOLLOW_ME_MIN_TEMPERATURE <= temperature <= FOLLOW_ME_MAX_TEMPERATURE
+        ):
+            msg = f"[ac] Unsupported follow me temperature: {value}"
+            raise ValueError(msg)
+        message = MessageFollowMeTemperature(
+            self._message_protocol_version,
+            temperature,
+        )
+        message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+        # A running unit turns follow me on with the report; cache it so an
+        # immediate follow-up write doesn't send follow_me=False and turn it off.
+        if self._attributes[DeviceAttributes.power]:
+            self._attributes[DeviceAttributes.follow_me] = True
+        return message
+
     @override
     def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea AC device set attribute."""
         # if nat a sensor
         message: (
             MessageToggleDisplay
+            | MessageFollowMeTemperature
             | MessageNewProtocolSet
             | MessageSubProtocolFreshAirSet
             | MessageSubProtocolSet
@@ -1261,6 +1291,8 @@ class MideaACDevice(MideaClimateDevice):
                 ):
                     message = MessageToggleDisplay(self._message_protocol_version)
                     message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+            elif attr == DeviceAttributes.follow_me_temperature:
+                message = self._make_follow_me_temperature_message(value)
             elif self._model_capabilities.has_bb_fresh_air and attr in {
                 DeviceAttributes.fresh_air_power,
                 DeviceAttributes.fresh_air_fan_speed,
