@@ -2053,6 +2053,56 @@ class TestMessageACResponse:
         assert hasattr(response, "error_code")
         assert response.error_code == 0
 
+    def test_captured_c0_target_temperature_below_17(self) -> None:
+        """Test a C0 response captured from model 00000Q11 set to 16.5 degrees."""
+        frame = bytearray.fromhex(
+            "aa28ac00000000000803c00191667f7f003f000000583b040061000000000000"
+            "000400000000f1d26d",
+        )
+
+        response = MessageACResponse(frame)
+
+        assert response.mode == 4
+        assert response.target_temperature == 16.5  # (4 & 0x1F) + 12 + 0.5
+
+    def test_message_query_c0_target_temperature_low(self) -> None:
+        """Test C0 target temperature below 17 degrees is read from byte 13."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0x81  # Mode 4, byte 2 reports 17 (wrong), no 0.5 increment
+        body[13] = 0x04  # Target temperature 4 + 12
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 16.0
+
+        body[2] = 0x91  # 0.5 increment flag
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 16.5
+
+        body[2] = 0x83  # Byte 2 reports 19
+        body[13] = 0x25  # Full dust bit must not leak into the temperature
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 17.0
+
+        body[2] = 0x81
+        body[13] = 25  # Highest raw value taken from byte 13: 25 + 12
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 37.0
+
+        body[13] = 26  # Above 25 the Lua uses temp - 19, not ported: byte 2 is kept
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 17.0
+
+    def test_message_query_c0_target_temperature_byte_13_unused(self) -> None:
+        """Test C0 target temperature stays in byte 2 when byte 13 has no value."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0b10011010  # Mode 4, target temperature (10) + 16, 0.5 increment
+        body[13] = 0x20  # Only the full dust bit
+        response = MessageACResponse(self.header + body)
+        assert response.target_temperature == 26.5
+
     def test_message_b1_error_code(self) -> None:
         """Test error_code parsed from B1 response."""
         self.header[9] = 0x03

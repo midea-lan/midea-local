@@ -85,6 +85,12 @@ XC1_GROUP_SEVEN_MIN_LENGTH = 12
 TEMP_INDOOR_OFFSET = 30
 TEMP_OUTDOOR_OFFSET = 50
 TEMP_DIVISOR = 2
+# Target temperature below 17 °C is carried in C0 body byte 13 (bits 0-4) with an
+# offset of 12; a raw value of 0 means "not set" and falls back to byte 2, as do
+# values > 25 (Lua maps those to temp - 19, not ported).
+# Lua: lua/ac/T_0000_AC_00000Q11_2024013001.lua, "温度(低于17度)" (lines 2007-2024).
+C0_LOW_TARGET_TEMPERATURE_OFFSET = 12
+C0_LOW_TARGET_TEMPERATURE_MAX_RAW = 25
 # Follow Me temperature report, as sent by the IR remote: no Lua reference, frame
 # from mill1000/midea-msmart#298, verified on 00000Q13 and 00000Q1F. A report turns
 # follow me on by itself; the unit only takes it while on, and goes back to its own
@@ -1643,6 +1649,8 @@ class XC0MessageBody(XMessageBody):
         self.indoor_temperature_decimal = 0
         self.outdoor_temperature_int = 0
         self.outdoor_temperature_decimal = 0
+        self.target_temperature = 0.0
+        self.target_temperature_low = 0
         super().__init__(
             body,
             [
@@ -1661,6 +1669,7 @@ class XC0MessageBody(XMessageBody):
                         (int(x) & 0x0F) + 16.0 + (0.5 if int(x) & 0x10 > 0 else 0.0)
                     ),
                 ),
+                IntParser("target_temperature_low", byte=13, byte_mask=0x1F),
                 IntParser(
                     DeviceAttributes.fan_speed,
                     byte=3,
@@ -1803,6 +1812,14 @@ class XC0MessageBody(XMessageBody):
             self.outdoor_temperature_int,
             self.outdoor_temperature_decimal,
         )
+        # Byte 2 holds only 4 bits of the integer part (16-31), so a setpoint below
+        # 17 °C is read from byte 13; the half degree flag stays in byte 2.
+        if 0 < self.target_temperature_low <= C0_LOW_TARGET_TEMPERATURE_MAX_RAW:
+            self.target_temperature = (
+                self.target_temperature_low
+                + C0_LOW_TARGET_TEMPERATURE_OFFSET
+                + (self.target_temperature % 1)
+            )
 
 
 class XC140MessageBody(MessageBody):
