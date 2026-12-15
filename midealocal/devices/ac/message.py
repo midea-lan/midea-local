@@ -85,12 +85,15 @@ XC1_GROUP_SEVEN_MIN_LENGTH = 12
 TEMP_INDOOR_OFFSET = 30
 TEMP_OUTDOOR_OFFSET = 50
 TEMP_DIVISOR = 2
-# Target temperature below 17 °C is carried in C0 body byte 13 (bits 0-4) with an
-# offset of 12; a raw value of 0 means "not set" and falls back to byte 2, as do
-# values > 25 (Lua maps those to temp - 19, not ported).
-# Lua: lua/ac/T_0000_AC_00000Q11_2024013001.lua, "温度(低于17度)" (lines 2007-2024).
-C0_LOW_TARGET_TEMPERATURE_OFFSET = 12
-C0_LOW_TARGET_TEMPERATURE_MAX_RAW = 25
+# C0 body byte 13 (bits 0-4) carries the target temperature when byte 2 cannot (it
+# only holds 16-31): raw 1..25 means raw + 12, a larger raw means raw - 19 and 0
+# means "not set", so byte 2 is kept. The half degree is a separate flag in byte 2
+# (bit 4, Lua "smallTemperature").
+# Lua: lua/ac/T_0000_AC_00000Q11_2024013001.lua, lines 1916-1917 (byte 2) and
+# 2017-2023 (byte 13).
+C0_TARGET_TEMPERATURE_LOW_OFFSET = 12
+C0_TARGET_TEMPERATURE_LOW_MAX_RAW = 25
+C0_TARGET_TEMPERATURE_HIGH_OFFSET = 19
 # Follow Me temperature report, as sent by the IR remote: no Lua reference, frame
 # from mill1000/midea-msmart#298, verified on 00000Q13 and 00000Q1F. A report turns
 # follow me on by itself; the unit only takes it while on, and goes back to its own
@@ -1651,6 +1654,7 @@ class XC0MessageBody(XMessageBody):
         self.outdoor_temperature_decimal = 0
         self.target_temperature = 0.0
         self.target_temperature_low = 0
+        self.target_temperature_half_degree = False
         super().__init__(
             body,
             [
@@ -1668,6 +1672,12 @@ class XC0MessageBody(XMessageBody):
                     transform_func=lambda x: (
                         (int(x) & 0x0F) + 16.0 + (0.5 if int(x) & 0x10 > 0 else 0.0)
                     ),
+                ),
+                BoolParser(
+                    "target_temperature_half_degree",
+                    byte=2,
+                    byte_mask=0x10,
+                    true_value=0x10,
                 ),
                 IntParser("target_temperature_low", byte=13, byte_mask=0x1F),
                 IntParser(
@@ -1812,13 +1822,16 @@ class XC0MessageBody(XMessageBody):
             self.outdoor_temperature_int,
             self.outdoor_temperature_decimal,
         )
-        # Byte 2 holds only 4 bits of the integer part (16-31), so a setpoint below
-        # 17 °C is read from byte 13; the half degree flag stays in byte 2.
-        if 0 < self.target_temperature_low <= C0_LOW_TARGET_TEMPERATURE_MAX_RAW:
-            self.target_temperature = (
-                self.target_temperature_low
-                + C0_LOW_TARGET_TEMPERATURE_OFFSET
-                + (self.target_temperature % 1)
+        # Byte 2 holds only 4 bits of the integer part (16-31), so other setpoints are
+        # read from byte 13 as in the Lua; the half degree flag comes from byte 2.
+        raw = self.target_temperature_low
+        if raw > 0:
+            if raw <= C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
+                integer_part = raw + C0_TARGET_TEMPERATURE_LOW_OFFSET
+            else:
+                integer_part = raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET
+            self.target_temperature = integer_part + (
+                0.5 if self.target_temperature_half_degree else 0.0
             )
 
 
