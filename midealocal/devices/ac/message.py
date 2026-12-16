@@ -85,9 +85,9 @@ XC1_GROUP_SEVEN_MIN_LENGTH = 12
 TEMP_INDOOR_OFFSET = 30
 TEMP_OUTDOOR_OFFSET = 50
 TEMP_DIVISOR = 2
-# C0 body byte 13 (bits 0-4) carries the target temperature when byte 2 cannot (it
-# only holds 16-31): raw 1..25 means raw + 12, a larger raw means raw - 19 and 0
-# means "not set", so byte 2 is kept.
+# C0 body byte 13 (bits 0-4) carries the integer part of the target temperature and
+# is read whenever it is not 0 (byte 2 only holds 16-31): raw 1..25 means raw + 12, a
+# larger raw means raw - 19 and 0 means "not set", so byte 2 is kept.
 # Lua: lua/ac/T_0000_AC_00000Q11_2024013001.lua, lines 2017-2023.
 C0_TARGET_TEMPERATURE_LOW_OFFSET = 12
 C0_TARGET_TEMPERATURE_LOW_MAX_RAW = 25
@@ -1813,15 +1813,14 @@ class XC0MessageBody(XMessageBody):
             self.outdoor_temperature_int,
             self.outdoor_temperature_decimal,
         )
-        # Byte 2 holds only 4 bits of the integer part (16-31), so other setpoints are
-        # read from byte 13 as in the Lua (no half degree there).
+        # Byte 13 carries the integer part of the setpoint and is used whenever it is
+        # not 0, as in the Lua (no half degree there); otherwise byte 2 is kept.
         raw = self.target_temperature_low
         if raw > 0:
             if raw <= C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
-                integer_part = raw + C0_TARGET_TEMPERATURE_LOW_OFFSET
+                self.target_temperature = float(raw + C0_TARGET_TEMPERATURE_LOW_OFFSET)
             else:
-                integer_part = raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET
-            self.target_temperature = float(integer_part)
+                self.target_temperature = float(raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET)
 
 
 class XC140MessageBody(MessageBody):

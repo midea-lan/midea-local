@@ -2060,7 +2060,10 @@ class TestMessageACResponse:
         return float(response.target_temperature)
 
     def test_captured_c0_target_temperature_below_17(self) -> None:
-        """Test a C0 response captured from model 00000Q11 (byte 13 raw 4)."""
+        """Test a C0 response captured from model 00000Q11 at a 16.5 setpoint.
+
+        Byte 13 (raw 4) carries only the integer part, so 16.0 is expected.
+        """
         frame = bytearray.fromhex(
             "aa28ac00000000000803c00191667f7f003f000000583b040061000000000000"
             "000400000000f1d26d",
