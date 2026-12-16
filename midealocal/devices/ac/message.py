@@ -1816,11 +1816,10 @@ class XC0MessageBody(XMessageBody):
         # Byte 13 carries the integer part of the setpoint and is used whenever it is
         # not 0, as in the Lua (no half degree there); otherwise byte 2 is kept.
         raw = self.target_temperature_low
-        if raw > 0:
-            if raw <= C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
-                self.target_temperature = float(raw + C0_TARGET_TEMPERATURE_LOW_OFFSET)
-            else:
-                self.target_temperature = float(raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET)
+        if 0 < raw <= C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
+            self.target_temperature = float(raw + C0_TARGET_TEMPERATURE_LOW_OFFSET)
+        elif raw > C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
+            self.target_temperature = float(raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET)
 
 
 class XC140MessageBody(MessageBody):
