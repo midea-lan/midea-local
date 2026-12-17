@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from midealocal.const import ProtocolVersion
-from midealocal.devices.cc import DeviceAttributes, MideaCCDevice
+from midealocal.devices.cc import DeviceAttributes, DeviceSwingMode, MideaCCDevice
 from midealocal.devices.cc.message import (
     CCControlId,
     CCFanSpeed3Level,
@@ -16,6 +16,7 @@ from midealocal.devices.cc.message import (
     MessageQuery,
     MessageSet,
 )
+from midealocal.exceptions import SocketException
 from midealocal.message import MessageType
 from tests.base_classes.climate_test import DummyFanMode, DummyHVACMode, DummySwingMode
 
@@ -868,6 +869,11 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.HORZ_SWING, 0x06)],
             [(CCControlId.SWING, 0x06)],
         ]
+        # the mode follows status reports, not the request
+        assert self.device.raw_swing_mode == "off"
+        self.device.process_message(
+            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=6),
+        )
         assert self.device.raw_swing_mode == "both"
 
     def test_set_vertical_fixes_horizontal_first(self) -> None:
@@ -879,7 +885,6 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.HORZ_SWING, 4)],
             [(CCControlId.SWING, 0x06)],
         ]
-        assert self.device.raw_swing_mode == "vertical"
 
     def test_set_horizontal_fixes_vertical_first(self) -> None:
         """Horizontal swing fixes the vertical louver at its last angle first."""
@@ -887,7 +892,6 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.SWING, 2)],
             [(CCControlId.HORZ_SWING, 0x06)],
         ]
-        assert self.device.raw_swing_mode == "horizontal"
 
     def test_set_off_restores_fixed_angles(self) -> None:
         """Turning swing off returns both louvers to their last fixed angles."""
@@ -898,7 +902,6 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.SWING, 2)],
             [(CCControlId.HORZ_SWING, 4)],
         ]
-        assert self.device.raw_swing_mode == "off"
 
     def test_set_off_without_known_angles_uses_default(self) -> None:
         """Without a known fixed angle, louvers stop at the default angle."""
@@ -935,5 +938,82 @@ class TestMideaCCDeviceFEHorizontalSwing:
                 assert mock_send.call_count == 2
                 await asyncio.sleep(0.1)
                 assert mock_send.call_count == 3
+
+        asyncio.run(run())
+
+    @pytest.mark.parametrize(
+        "swing_mode",
+        ["on", DeviceSwingMode.ON],
+        ids=["raw", "enum"],
+    )
+    def test_on_means_vertical(self, swing_mode: str) -> None:
+        """The "on" mode keeps working on a per-axis panel as vertical swing."""
+        with patch.object(self.device, "build_send") as mock_send:
+            if isinstance(swing_mode, DeviceSwingMode):
+                self.device.set_swing_mode(swing_mode)
+            else:
+                self.device.set_raw_swing_mode(swing_mode)
+        assert [call[0][0]._controls for call in mock_send.call_args_list] == [
+            [(CCControlId.HORZ_SWING, 4)],
+            [(CCControlId.SWING, 0x06)],
+        ]
+
+    def test_status_omits_unsupported_angles(self) -> None:
+        """Pushed status leaves out the angle of a louver the panel lacks."""
+        status = self.device.process_message(
+            _fe_frame(vertical_angle=3, horizontal_supported=1, horizontal_angle=5),
+        )
+        assert status[DeviceAttributes.horizontal_swing_angle.value] == 5
+        assert DeviceAttributes.vertical_swing_angle.value not in status
+
+    def test_new_request_cancels_pending_frames(self) -> None:
+        """A newer swing request drops the delayed frames of an earlier one."""
+
+        async def run() -> None:
+            with (
+                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
+                patch.object(self.device, "build_send") as mock_send,
+            ):
+                self.device.set_raw_swing_mode("both")
+                self.device.set_raw_swing_mode("off")
+                await asyncio.sleep(0.2)
+                assert [c[0][0]._controls for c in mock_send.call_args_list] == [
+                    [(CCControlId.SWING_MULTIPLE, 1)],
+                    [(CCControlId.SWING, 2)],
+                    [(CCControlId.HORZ_SWING, 4)],
+                ]
+
+        asyncio.run(run())
+
+    def test_close_socket_cancels_pending_frames(self) -> None:
+        """Closing the connection drops louver frames that were not sent yet."""
+
+        async def run() -> None:
+            with (
+                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
+                patch.object(self.device, "build_send") as mock_send,
+            ):
+                self.device.set_raw_swing_mode("both")
+                await self.device.close_socket()
+                await asyncio.sleep(0.2)
+                assert mock_send.call_count == 1
+
+        asyncio.run(run())
+
+    def test_delayed_frame_socket_error_stops_sequence(self) -> None:
+        """A send failure on a delayed frame drops the rest of the sequence."""
+
+        async def run() -> None:
+            with (
+                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
+                patch.object(
+                    self.device,
+                    "build_send",
+                    side_effect=[None, SocketException],
+                ) as mock_send,
+            ):
+                self.device.set_raw_swing_mode("both")
+                await asyncio.sleep(0.2)
+                assert mock_send.call_count == 2
 
         asyncio.run(run())
