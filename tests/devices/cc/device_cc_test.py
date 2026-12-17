@@ -924,12 +924,13 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.HORZ_SWING, 0x06)],
             [(CCControlId.SWING, 0x06)],
         ]
-        # the mode follows status reports, not the request
-        assert self.device.raw_swing_mode == "off"
-        self.device.process_message(
-            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=6),
-        )
+        # the request is cached right away ...
         assert self.device.raw_swing_mode == "both"
+        # ... and the next status report corrects it if a frame was dropped
+        self.device.process_message(
+            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=4),
+        )
+        assert self.device.raw_swing_mode == "vertical"
 
     def test_set_vertical_fixes_horizontal_first(self) -> None:
         """Vertical swing fixes the horizontal louver at its last angle first."""
@@ -1131,5 +1132,6 @@ class TestMideaCCDeviceFEHorizontalSwing:
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_attribute(DeviceAttributes.swing.value, value)
         assert self._sent(mock_send) == expected
-        # the state follows status reports, not the request
-        assert self.device.attributes[DeviceAttributes.swing] is False
+        # the requested state is cached
+        assert self.device.attributes[DeviceAttributes.swing] is value
+        assert self.device.raw_swing_mode == ("vertical" if value else "off")
