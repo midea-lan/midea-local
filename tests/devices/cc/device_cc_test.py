@@ -923,10 +923,12 @@ class TestMideaCCDeviceFEHorizontalSwing:
 
     def test_frames_are_spaced_in_event_loop(self) -> None:
         """Inside an event loop, later louver frames are delayed."""
-        self.device.FE_FRAME_GAP = 0.1
 
         async def run() -> None:
-            with patch.object(self.device, "build_send") as mock_send:
+            with (
+                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.1),
+                patch.object(self.device, "build_send") as mock_send,
+            ):
                 self.device.set_raw_swing_mode("both")
                 assert mock_send.call_count == 1
                 await asyncio.sleep(0.15)
