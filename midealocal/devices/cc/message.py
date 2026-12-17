@@ -306,10 +306,14 @@ class CCGeneralMessageBody(MessageBody):
         self.sleep_mode = bool(body[60])
         # vertical louver angle: 0x06 == auto (oscillating)
         self.swing = body[41] == FE_SWING_AUTO
-        # horizontal louver: body[42] = supported flag, body[43] = angle
-        self.horizontal_swing_supported = bool(body[42])
-        self.horizontal_swing_angle = body[43]
+        # louver angles: 1-5 fixed, 0x06 == auto (oscillating)
         self.vertical_swing_angle = body[41]
+        self.horizontal_swing_angle = body[43]
+        # louver support flags: body[40] vertical, body[42] horizontal
+        self.capabilities = {
+            "swing_vertical_angle": bool(body[40]),
+            "swing_horizontal_angle": bool(body[42]),
+        }
         self.temp_fahrenheit = bool(body[21])
         # attributes not present in the 0xFE payload -> safe defaults
         self.night_light = False
