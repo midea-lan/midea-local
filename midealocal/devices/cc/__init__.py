@@ -354,9 +354,6 @@ class MideaCCDevice(MideaClimateDevice):
             new_status[DeviceAttributes.fan_speed.value] = self._attributes[
                 DeviceAttributes.fan_speed
             ]
-        vertical_angle = self._attributes[DeviceAttributes.vertical_swing_angle]
-        if isinstance(vertical_angle, int) and 1 <= vertical_angle < FE_SWING_AUTO:
-            self._fixed_vertical_angle = vertical_angle
         aux_heating = (
             self._attributes[DeviceAttributes.aux_heat_status] == 1
             or self._attributes[DeviceAttributes.auto_aux_heat_running]
@@ -366,11 +363,22 @@ class MideaCCDevice(MideaClimateDevice):
             new_status[DeviceAttributes.aux_heating.value] = self._attributes[
                 DeviceAttributes.aux_heating
             ]
-        new_status.update(self._update_capabilities(message))
+        capabilities = self._update_capabilities(message)
         for cap, attr in MideaCCDevice._capabilities_attr.items():
             if not self._capabilities.get(cap, False):
+                # an angle byte means nothing for a louver the panel lacks
                 new_status.pop(attr.value, None)
+                self._attributes[attr] = None
+        self._remember_fixed_vertical_angle(
+            self._attributes[DeviceAttributes.vertical_swing_angle],
+        )
+        new_status.update(capabilities)
         return new_status
+
+    def _remember_fixed_vertical_angle(self, angle: object) -> None:
+        """Keep the last fixed vertical angle, to stop at when swing turns off."""
+        if isinstance(angle, int) and 1 <= angle < FE_SWING_AUTO:
+            self._fixed_vertical_angle = angle
 
     def _update_capabilities(self, message: MessageCCResponse) -> dict[str, Any]:
         """Accumulate capability flags decoded from 0xFE status responses.
@@ -511,6 +519,7 @@ class MideaCCDevice(MideaClimateDevice):
             angle = self._fe_louver_angle(attr, value)
             self._send_fe_control([(CCControlId.SWING, angle)])
             self._attributes[DeviceAttributes.swing] = angle == FE_SWING_AUTO
+            self._remember_fixed_vertical_angle(angle)
         elif attr == DeviceAttributes.horizontal_swing_angle:
             angle = self._fe_louver_angle(attr, value)
             self._send_fe_control([(CCControlId.HORZ_SWING, angle)])
