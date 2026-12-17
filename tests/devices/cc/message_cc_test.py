@@ -1,12 +1,17 @@
 """Test cc message."""
 
+import hashlib
+
 import pytest
 
 from midealocal.const import ProtocolVersion
 from midealocal.crc8 import calculate
 from midealocal.devices.cc.message import (
+    FE_MODE_TO_INDEX,
+    MAX_VALID_INDOOR_TEMP,
     CCControlId,
-    CCGeneralMessageBody,
+    CCFEMessageBody,
+    CCLegacyMessageBody,
     MessageCCBase,
     MessageCCResponse,
     MessageFEControl,
@@ -39,20 +44,98 @@ class TestCCMessageQuery:
         assert msg.body == bytearray([0x01]) + bytearray([0x00] * 23)
 
 
-class TestCCGeneralMessageBody:
-    """Test CC general message body."""
+def _sample_bodies(length: int, count: int = 500) -> list[bytearray]:
+    """Deterministic pseudo-random bodies covering every byte value."""
+    bodies = []
+    for i in range(count):
+        data = b"".join(
+            hashlib.sha256(f"{i}-{block}".encode()).digest() for block in range(3)
+        )
+        bodies.append(bytearray(data[:length]))
+    return bodies
+
+
+def _legacy_reference(body: bytearray) -> dict[str, object]:
+    """Legacy decoding as it was written before the BodyParser migration."""
+    mode: float = body[1] & 0x1F
+    mode_index = 0
+    while mode >= 1:
+        mode /= 2
+        mode_index += 1
+    return {
+        "power": (body[1] & 0x80) > 0,
+        "mode": mode_index,
+        "fan_speed": body[2],
+        "target_temperature": body[3] + body[19] / 10,
+        "indoor_temperature": (body[4] - 40) / 2,
+        "eco_mode": (body[13] & 0x01) > 0,
+        "sleep_mode": (body[14] & 0x10) > 0,
+        "night_light": (body[14] & 0x08) > 0,
+        "ventilation": (body[13] & 0x08) > 0,
+        "aux_heat_status": (body[14] & 0x60) >> 5,
+        "auto_aux_heat_running": (body[13] & 0x02) > 0,
+        "fan_speed_level": (body[13] & 0x40) > 0,
+        "temperature_precision": 1 if (body[14] & 0x80) > 0 else 0.5,
+        "swing": (body[13] & 0x04) > 0,
+        "temp_fahrenheit": (body[20] & 0x80) > 0,
+    }
+
+
+def _fe_reference(body: bytearray) -> dict[str, object]:
+    """0xFE decoding as it was written before the BodyParser migration."""
+    indoor = (body[12] << 8 | body[13]) / 10
+    return {
+        "power": bool(body[8]),
+        "target_temperature": (body[11] / 2) - 40,
+        "indoor_temperature": indoor if 0 < indoor < MAX_VALID_INDOOR_TEMP else None,
+        "mode": FE_MODE_TO_INDEX.get(body[31], 5),
+        "fan_speed": body[34],
+        "eco_mode": bool(body[56]),
+        "sleep_mode": bool(body[60]),
+        "swing": body[41] == 0x06,
+        "vertical_swing_angle": body[41],
+        "horizontal_swing_angle": body[43],
+        "capabilities": {
+            "swing_vertical_angle": bool(body[40]),
+            "swing_horizontal_angle": bool(body[42]),
+        },
+        "temp_fahrenheit": bool(body[21]),
+        "night_light": False,
+        "ventilation": False,
+        "aux_heat_status": 0,
+        "auto_aux_heat_running": False,
+        "fan_speed_level": False,
+        "temperature_precision": 0.5,
+    }
+
+
+class TestCCLegacyMessageBody:
+    """Test CC legacy status body."""
 
     def test_legacy_body(self) -> None:
         """Legacy (non-0xFE) payloads keep the original decoding."""
         body = bytearray(21)
-        # body[1] is power/mode (not 0xFE) -> legacy path
         body[1] = 0x80 | 0x04  # power on, mode bit2
         body[3] = 24  # target temperature integer
         body[4] = 90  # indoor temperature -> (90 - 40) / 2 = 25
-        message = CCGeneralMessageBody(body)
+        message = CCLegacyMessageBody(body)
         assert message.is_fe_format is False
         assert message.power is True
+        assert message.mode == 3
         assert message.indoor_temperature == 25.0
+
+    def test_matches_previous_decoding(self) -> None:
+        """Every field decodes as before for random payloads."""
+        for body in _sample_bodies(21):
+            # body[1] must not be the 0xFE format byte to be a legacy payload
+            body[1] &= 0x9F
+            message = CCLegacyMessageBody(body)
+            for name, value in _legacy_reference(body).items():
+                assert getattr(message, name) == value, (name, body.hex())
+
+
+class TestCCFEMessageBody:
+    """Test CC 0xFE VRF panel status body."""
 
     def test_fe_body(self) -> None:
         """0xFE VRF panel payloads use the new decoding."""
@@ -69,7 +152,7 @@ class TestCCGeneralMessageBody:
         body[41] = 0x06  # vertical louver auto -> swing on
         body[56] = 1  # eco on
         body[60] = 1  # sleep on
-        message = CCGeneralMessageBody(body)
+        message = CCFEMessageBody(body)
         assert message.is_fe_format is True
         assert message.power is True
         assert message.target_temperature == 24.0
@@ -87,8 +170,36 @@ class TestCCGeneralMessageBody:
         body[1] = 0xFE
         body[12] = 0
         body[13] = 0  # no reading (device off) -> None rather than 0.0
-        message = CCGeneralMessageBody(body)
+        message = CCFEMessageBody(body)
         assert message.indoor_temperature is None
+
+    def test_matches_previous_decoding(self) -> None:
+        """Every field decodes as before for random payloads."""
+        for index, body in enumerate(_sample_bodies(90)):
+            body[1] = 0xFE
+            # include plausible indoor temperatures, not only out-of-range ones
+            body[12] = (0, 1, body[12])[index % 3]
+            message = CCFEMessageBody(body)
+            for name, value in _fe_reference(body).items():
+                assert getattr(message, name) == value, (name, body.hex())
+
+
+class TestCCMessageResponseBody:
+    """Test the status body chosen by MessageCCResponse."""
+
+    @pytest.mark.parametrize(
+        ("format_byte", "body_class"),
+        [(0xFE, CCFEMessageBody), (0x84, CCLegacyMessageBody)],
+        ids=["fe", "legacy"],
+    )
+    def test_body_class(self, format_byte: int, body_class: type) -> None:
+        """The 0xFE format byte selects the 0xFE body, anything else legacy."""
+        body = bytearray(90)
+        body[0] = ListTypes.X01
+        body[1] = format_byte
+        message = MessageCCResponse(_build_response(MessageType.query, body))
+        assert isinstance(message._body, body_class)
+        assert getattr(message, "is_fe_format") is (format_byte == 0xFE)  # noqa: B009
 
 
 class TestCCMessageSet:
