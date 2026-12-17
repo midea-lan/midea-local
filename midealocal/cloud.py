@@ -174,7 +174,7 @@ def _normalize_region(region: str | None) -> CloudRegion:
     try:
         return CloudRegion(normalized)
     except ValueError:
-        _LOGGER.debug(
+        _LOGGER.warning(
             "Unsupported cloud region '%s'; falling back to default API URL.",
             region,
         )
@@ -198,7 +198,7 @@ def _resolve_cloud_api_url(
         )
 
     if resolved_region != CloudRegion.AUTO:
-        _LOGGER.debug(
+        _LOGGER.warning(
             "Region '%s' is not configured for cloud '%s'; "
             "falling back to default API URL.",
             resolved_region,
