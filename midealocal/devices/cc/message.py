@@ -6,6 +6,8 @@ from midealocal.base_classes.climate import MideaFanMode
 from midealocal.const import DeviceType
 from midealocal.crc8 import calculate
 from midealocal.message import (
+    FunctionParser,
+    IntParser,
     ListTypes,
     MessageBody,
     MessageRequest,
@@ -19,6 +21,8 @@ FE_FORMAT_BYTE = 0xFE
 MAX_VALID_INDOOR_TEMP = 60
 # vertical louver angle value meaning "auto / oscillating"
 FE_SWING_AUTO = 0x06
+# louver angle used when a louver stops swinging and no fixed angle is known
+FE_SWING_DEFAULT_ANGLE = 0x03
 
 
 class CCHeatStatus(IntEnum):
@@ -188,6 +192,7 @@ class CCControlId(IntEnum):
     MODE = 0x0012
     FAN_SPEED = 0x0015
     SWING = 0x001C
+    HORZ_SWING = 0x001E
     ECO = 0x0028
     SLEEP = 0x002C
 
@@ -248,6 +253,18 @@ FE_MODE_TO_INDEX = {0x01: 1, 0x06: 2, 0x03: 3, 0x02: 4, 0x05: 5}
 INDEX_TO_FE_MODE = {1: 0x01, 2: 0x06, 3: 0x03, 4: 0x02, 5: 0x05}
 
 
+# 0xFE louver fields (lua status idx 27-30): angles are 1-5 fixed, 0x06 auto
+FE_LOUVER_ANGLE_PARSERS = (
+    IntParser("vertical_swing_angle", 41),
+    IntParser("horizontal_swing_angle", 43),
+)
+# 0xFE louver support flags: any nonzero byte means the louver is present
+FE_LOUVER_CAPABILITY_PARSERS = (
+    FunctionParser("swing_vertical_angle", 40, lambda data: bool(data[0]), False),
+    FunctionParser("swing_horizontal_angle", 42, lambda data: bool(data[0]), False),
+)
+
+
 class CCGeneralMessageBody(MessageBody):
     """CC message general body."""
 
@@ -302,6 +319,12 @@ class CCGeneralMessageBody(MessageBody):
         self.sleep_mode = bool(body[60])
         # vertical louver angle: 0x06 == auto (oscillating)
         self.swing = body[41] == FE_SWING_AUTO
+        for angle_parser in FE_LOUVER_ANGLE_PARSERS:
+            setattr(self, angle_parser.name, angle_parser.get_value(body))
+        self.capabilities = {
+            flag_parser.name: flag_parser.get_value(body)
+            for flag_parser in FE_LOUVER_CAPABILITY_PARSERS
+        }
         self.temp_fahrenheit = bool(body[21])
         # attributes not present in the 0xFE payload -> safe defaults
         self.night_light = False
