@@ -1,7 +1,8 @@
 """Test CC Device."""
 
 import asyncio
-from unittest.mock import patch
+from collections.abc import Callable, Iterator
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -75,6 +76,60 @@ def _fe_frame(
     body[56] = 1  # eco on
     body[60] = 1  # sleep on
     return _build_message(MessageType.query, body)
+
+
+class _FakeTimer:
+    """Timer handle returned by _FakeLoop.call_later."""
+
+    def __init__(
+        self,
+        when: float,
+        callback: Callable[..., object],
+        args: tuple[object, ...],
+    ) -> None:
+        """Store when and what to call."""
+        self.when = when
+        self.callback = callback
+        self.args = args
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        """Cancel the timer."""
+        self.cancelled = True
+
+
+class _FakeLoop:
+    """Event loop stand-in with a manually advanced clock."""
+
+    def __init__(self) -> None:
+        """Start the clock at zero with no timers."""
+        self.now = 0.0
+        self.timers: list[_FakeTimer] = []
+
+    def time(self) -> float:
+        """Return the current fake time."""
+        return self.now
+
+    def call_later(
+        self,
+        delay: float,
+        callback: Callable[..., object],
+        *args: object,
+    ) -> _FakeTimer:
+        """Schedule a callback on the fake clock."""
+        timer = _FakeTimer(self.now + delay, callback, args)
+        self.timers.append(timer)
+        return timer
+
+    def advance(self, seconds: float) -> None:
+        """Move the clock forward, running due timers in order."""
+        end = self.now + seconds
+        while due := [t for t in self.timers if not t.cancelled and t.when <= end]:
+            timer = min(due, key=lambda t: t.when)
+            self.timers.remove(timer)
+            self.now = timer.when
+            timer.callback(*timer.args)
+        self.now = end
 
 
 class TestMideaCCDevice:
@@ -924,23 +979,6 @@ class TestMideaCCDeviceFEHorizontalSwing:
             [(CCControlId.HORZ_SWING, 0x03)],
         ]
 
-    def test_frames_are_spaced_in_event_loop(self) -> None:
-        """Inside an event loop, later louver frames are delayed."""
-
-        async def run() -> None:
-            with (
-                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.1),
-                patch.object(self.device, "build_send") as mock_send,
-            ):
-                self.device.set_raw_swing_mode("both")
-                assert mock_send.call_count == 1
-                await asyncio.sleep(0.15)
-                assert mock_send.call_count == 2
-                await asyncio.sleep(0.1)
-                assert mock_send.call_count == 3
-
-        asyncio.run(run())
-
     @pytest.mark.parametrize(
         "swing_mode",
         ["on", DeviceSwingMode.ON],
@@ -966,54 +1004,132 @@ class TestMideaCCDeviceFEHorizontalSwing:
         assert status[DeviceAttributes.horizontal_swing_angle.value] == 5
         assert DeviceAttributes.vertical_swing_angle.value not in status
 
-    def test_new_request_cancels_pending_frames(self) -> None:
-        """A newer swing request drops the delayed frames of an earlier one."""
+    @pytest.fixture
+    def fake_loop(self) -> Iterator[_FakeLoop]:
+        """Run the device's 0xFE frame queue on a manual clock."""
+        loop = _FakeLoop()
+        with patch(
+            "midealocal.devices.cc.asyncio.get_running_loop",
+            return_value=loop,
+        ):
+            yield loop
 
-        async def run() -> None:
-            with (
-                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
-                patch.object(self.device, "build_send") as mock_send,
-            ):
-                self.device.set_raw_swing_mode("both")
-                self.device.set_raw_swing_mode("off")
-                await asyncio.sleep(0.2)
-                assert [c[0][0]._controls for c in mock_send.call_args_list] == [
-                    [(CCControlId.SWING_MULTIPLE, 1)],
-                    [(CCControlId.SWING, 2)],
-                    [(CCControlId.HORZ_SWING, 4)],
-                ]
+    def _sent(self, mock_send: MagicMock) -> list[list[tuple[CCControlId, int]]]:
+        """Return the controls of every frame sent so far."""
+        return [call[0][0]._controls for call in mock_send.call_args_list]
 
-        asyncio.run(run())
+    def test_frames_are_spaced(self, fake_loop: _FakeLoop) -> None:
+        """Frames of one request are sent FE_FRAME_GAP apart."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("both")
+            assert mock_send.call_count == 1
+            fake_loop.advance(1.4)
+            assert mock_send.call_count == 1
+            fake_loop.advance(0.1)
+            assert mock_send.call_count == 2
+            fake_loop.advance(1.5)
+            assert self._sent(mock_send) == [
+                [(CCControlId.SWING_MULTIPLE, 1)],
+                [(CCControlId.HORZ_SWING, 0x06)],
+                [(CCControlId.SWING, 0x06)],
+            ]
 
-    def test_close_socket_cancels_pending_frames(self) -> None:
-        """Closing the connection drops louver frames that were not sent yet."""
+    def test_new_request_replaces_pending_louver_frames(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """A newer louver request drops the unsent frames of an older one."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("both")
+            fake_loop.advance(0.25)
+            self.device.set_raw_swing_mode("off")
+            fake_loop.advance(10)
+            assert self._sent(mock_send) == [
+                [(CCControlId.SWING_MULTIPLE, 1)],
+                [(CCControlId.SWING, 2)],
+                [(CCControlId.HORZ_SWING, 4)],
+            ]
 
-        async def run() -> None:
-            with (
-                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
-                patch.object(self.device, "build_send") as mock_send,
-            ):
-                self.device.set_raw_swing_mode("both")
-                await self.device.close_socket()
-                await asyncio.sleep(0.2)
-                assert mock_send.call_count == 1
+    def test_replacing_request_keeps_frame_gap(self, fake_loop: _FakeLoop) -> None:
+        """A replacing request waits FE_FRAME_GAP after the last frame sent."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("vertical")
+            fake_loop.advance(0.5)
+            self.device.set_raw_swing_mode("off")
+            assert mock_send.call_count == 1
+            fake_loop.advance(0.9)
+            assert mock_send.call_count == 1
+            fake_loop.advance(0.1)
+            assert self._sent(mock_send)[1] == [(CCControlId.SWING, 2)]
 
-        asyncio.run(run())
+    def test_other_controls_share_the_gap(self, fake_loop: _FakeLoop) -> None:
+        """Other controls wait for the gap and survive a newer louver request."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("both")
+            self.device.set_attribute(DeviceAttributes.eco_mode.value, True)
+            self.device.set_raw_swing_mode("off")
+            assert mock_send.call_count == 1
+            fake_loop.advance(10)
+            assert self._sent(mock_send) == [
+                [(CCControlId.SWING_MULTIPLE, 1)],
+                [(CCControlId.ECO, 1), (CCControlId.SLEEP, 0)],
+                [(CCControlId.SWING, 2)],
+                [(CCControlId.HORZ_SWING, 4)],
+            ]
 
-    def test_delayed_frame_socket_error_stops_sequence(self) -> None:
-        """A send failure on a delayed frame drops the rest of the sequence."""
+    def test_close_socket_drops_queued_frames(self, fake_loop: _FakeLoop) -> None:
+        """Closing the connection drops queued frames and resets the gap."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("both")
+            asyncio.run(self.device.close_socket())
+            fake_loop.advance(10)
+            assert mock_send.call_count == 1
+            self.device.set_raw_swing_mode("off")
+            assert mock_send.call_count == 2
 
-        async def run() -> None:
-            with (
-                patch.object(MideaCCDevice, "FE_FRAME_GAP", 0.05),
-                patch.object(
-                    self.device,
-                    "build_send",
-                    side_effect=[None, SocketException],
-                ) as mock_send,
-            ):
-                self.device.set_raw_swing_mode("both")
-                await asyncio.sleep(0.2)
-                assert mock_send.call_count == 2
+    def test_queued_frame_socket_error_drops_queue(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """A send failure from the timer drops the remaining queued frames."""
+        with patch.object(
+            self.device,
+            "build_send",
+            side_effect=[None, SocketException],
+        ) as mock_send:
+            self.device.set_raw_swing_mode("both")
+            fake_loop.advance(10)
+            assert mock_send.call_count == 2
+            assert not fake_loop.timers
 
-        asyncio.run(run())
+    def test_immediate_frame_socket_error_reaches_caller(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """A send failure on an immediate frame raises and queues nothing."""
+        with (
+            patch.object(self.device, "build_send", side_effect=SocketException),
+            pytest.raises(SocketException),
+        ):
+            self.device.set_raw_swing_mode("both")
+        assert not fake_loop.timers
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (True, [[(CCControlId.HORZ_SWING, 4)], [(CCControlId.SWING, 0x06)]]),
+            (False, [[(CCControlId.SWING, 2)], [(CCControlId.HORZ_SWING, 4)]]),
+        ],
+        ids=["on", "off"],
+    )
+    def test_swing_attribute_uses_louver_sequence(
+        self,
+        value: bool,
+        expected: list[list[tuple[CCControlId, int]]],
+    ) -> None:
+        """The boolean swing attribute maps to vertical/off on per-axis panels."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_attribute(DeviceAttributes.swing.value, value)
+        assert self._sent(mock_send) == expected
+        # the state follows status reports, not the request
+        assert self.device.attributes[DeviceAttributes.swing] is False
