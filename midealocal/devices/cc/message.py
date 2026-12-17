@@ -6,6 +6,8 @@ from midealocal.base_classes.climate import MideaFanMode
 from midealocal.const import DeviceType
 from midealocal.crc8 import calculate
 from midealocal.message import (
+    BoolParser,
+    FloatParser,
     FunctionParser,
     IntParser,
     ListTypes,
@@ -253,6 +255,17 @@ FE_MODE_TO_INDEX = {0x01: 1, 0x06: 2, 0x03: 3, 0x02: 4, 0x05: 5}
 INDEX_TO_FE_MODE = {1: 0x01, 2: 0x06, 3: 0x03, 4: 0x02, 5: 0x05}
 
 
+def _nonzero(name: str, byte: int) -> FunctionParser[bool]:
+    """Parse a flag byte where any nonzero value means True."""
+    return FunctionParser(name, byte, lambda data: bool(data[0]), False)
+
+
+def _fe_indoor_temperature(data: bytearray) -> float | None:
+    """Decode the 16-bit big-endian 0.1 degree indoor temperature, if plausible."""
+    indoor = (data[0] << 8 | data[1]) / 10
+    return indoor if 0 < indoor < MAX_VALID_INDOOR_TEMP else None
+
+
 # 0xFE louver fields (lua status idx 27-30): angles are 1-5 fixed, 0x06 auto
 FE_LOUVER_ANGLE_PARSERS = (
     IntParser("vertical_swing_angle", 41),
@@ -260,72 +273,148 @@ FE_LOUVER_ANGLE_PARSERS = (
 )
 # 0xFE louver support flags: any nonzero byte means the louver is present
 FE_LOUVER_CAPABILITY_PARSERS = (
-    FunctionParser("swing_vertical_angle", 40, lambda data: bool(data[0]), False),
-    FunctionParser("swing_horizontal_angle", 42, lambda data: bool(data[0]), False),
+    _nonzero("swing_vertical_angle", 40),
+    _nonzero("swing_horizontal_angle", 42),
 )
 
 
-class CCGeneralMessageBody(MessageBody):
-    """CC message general body."""
+def is_fe_body(body: bytearray) -> bool:
+    """Return True for a 0xFE VRF panel status payload."""
+    # Newer VRF panel controllers (e.g. 171PNL01 / 171PANEL) answer the X01
+    # query with a different payload layout, flagged by the 0xFE format byte
+    # at body[1]. The legacy layout decodes those bytes incorrectly
+    # (indoor_temperature becomes -20, mode is stuck on auto, power is always
+    # on). The 0xFE byte positions were reverse-engineered by the msmart-ng
+    # project (https://github.com/mill1000/midea-ac-py, MIT).
+    return len(body) > 1 and body[1] == FE_FORMAT_BYTE
+
+
+class _CCStatusFields:
+    """Status fields set by both CC body layouts (declared for type checkers)."""
+
+    is_fe_format: bool
+    power: bool
+    mode: int
+    fan_speed: int
+    target_temperature: float
+    indoor_temperature: float | None
+    eco_mode: bool
+    sleep_mode: bool
+    night_light: bool
+    ventilation: bool
+    aux_heat_status: int
+    auto_aux_heat_running: bool
+    fan_speed_level: bool
+    temperature_precision: float
+    swing: bool
+    temp_fahrenheit: bool
+
+
+class CCLegacyMessageBody(MessageBody, _CCStatusFields):
+    """CC status body in the original (pre-0xFE) layout."""
 
     def __init__(self, body: bytearray) -> None:
-        """Initialize CC message general body."""
-        super().__init__(body)
-        # Newer VRF panel controllers (e.g. 171PNL01 / 171PANEL) answer the X01
-        # query with a different payload layout, flagged by the 0xFE format byte
-        # at body[1]. The legacy layout (below) decodes those bytes incorrectly
-        # (indoor_temperature becomes -20, mode is stuck on auto, power is always
-        # on). The 0xFE byte positions used here were reverse-engineered by the
-        # msmart-ng project (https://github.com/mill1000/midea-ac-py, MIT).
-        self.is_fe_format = len(body) > 1 and body[1] == FE_FORMAT_BYTE
-        if self.is_fe_format:
-            self._parse_fe_body(body)
-        else:
-            self._parse_legacy_body(body)
+        """Initialize CC legacy message body."""
+        super().__init__(
+            body,
+            parser_list=[
+                BoolParser("power", 1, bit=7),
+                # the mode is the position of the highest bit set in body[1] & 0x1F
+                IntParser(
+                    "mode",
+                    1,
+                    byte_mask=0x1F,
+                    transform_func=lambda value: value.bit_length(),
+                ),
+                IntParser("fan_speed", 2),
+                FunctionParser(
+                    "target_temperature",
+                    3,
+                    lambda data: data[0] + data[16] / 10,
+                    0.0,
+                    length_in_bytes=17,
+                ),
+                FloatParser(
+                    "indoor_temperature",
+                    4,
+                    transform_func=lambda value: (value - 40) / 2,
+                ),
+                BoolParser("eco_mode", 13, bit=0),
+                BoolParser("auto_aux_heat_running", 13, bit=1),
+                BoolParser("swing", 13, bit=2),
+                BoolParser("ventilation", 13, bit=3),
+                BoolParser("fan_speed_level", 13, bit=6),
+                BoolParser("night_light", 14, bit=3),
+                BoolParser("sleep_mode", 14, bit=4),
+                IntParser(
+                    "aux_heat_status",
+                    14,
+                    byte_mask=0x60,
+                    transform_func=lambda value: value >> 5,
+                ),
+                FloatParser(
+                    "temperature_precision",
+                    14,
+                    byte_mask=0x80,
+                    transform_func=lambda value: 1 if value else 0.5,
+                ),
+                BoolParser("temp_fahrenheit", 20, bit=7),
+            ],
+        )
+        self.is_fe_format = False
 
-    def _parse_legacy_body(self, body: bytearray) -> None:
-        """Decode the original (pre-0xFE) CC payload layout."""
-        self.power = (body[1] & 0x80) > 0
-        mode: float = body[1] & 0x1F
-        self.mode = 0
-        while mode >= 1:
-            mode /= 2
-            self.mode += 1
-        self.fan_speed = body[2]
-        self.target_temperature = body[3] + body[19] / 10
-        self.indoor_temperature: float | None = (body[4] - 40) / 2
-        self.eco_mode = (body[13] & 0x01) > 0
-        self.sleep_mode = (body[14] & 0x10) > 0
-        self.night_light = (body[14] & 0x08) > 0
-        self.ventilation = (body[13] & 0x08) > 0
-        self.aux_heat_status = (body[14] & 0x60) >> 5
-        self.auto_aux_heat_running = (body[13] & 0x02) > 0
-        self.fan_speed_level = (body[13] & 0x40) > 0
-        self.temperature_precision = 1 if (body[14] & 0x80) > 0 else 0.5
-        self.swing = (body[13] & 0x04) > 0
-        self.temp_fahrenheit = (body[20] & 0x80) > 0
 
-    def _parse_fe_body(self, body: bytearray) -> None:
-        """Decode the 0xFE VRF panel payload layout (171PNL01 / 171PANEL)."""
-        self.power = bool(body[8])
-        self.target_temperature = (body[11] / 2) - 40
-        # indoor temperature is a 16-bit big-endian value in 0.1 degree units
-        indoor = (body[12] << 8 | body[13]) / 10
-        self.indoor_temperature = indoor if 0 < indoor < MAX_VALID_INDOOR_TEMP else None
-        self.mode = FE_MODE_TO_INDEX.get(body[31], 5)
-        # fan speed is reported as 1-7 (+8=auto), mapped to names by the device
-        self.fan_speed = body[34]
-        self.eco_mode = bool(body[56])
-        self.sleep_mode = bool(body[60])
-        # vertical louver angle: 0x06 == auto (oscillating)
-        self.swing = body[41] == FE_SWING_AUTO
-        for angle_parser in FE_LOUVER_ANGLE_PARSERS:
-            setattr(self, angle_parser.name, angle_parser.get_value(body))
+class CCFEMessageBody(MessageBody, _CCStatusFields):
+    """CC status body in the 0xFE VRF panel layout (171PNL01 / 171PANEL)."""
+
+    vertical_swing_angle: int
+    horizontal_swing_angle: int
+    capabilities: dict[str, bool]
+
+    def __init__(self, body: bytearray) -> None:
+        """Initialize CC 0xFE message body."""
+        super().__init__(
+            body,
+            parser_list=[
+                _nonzero("power", 8),
+                FloatParser(
+                    "target_temperature",
+                    11,
+                    transform_func=lambda value: value / 2 - 40,
+                ),
+                FunctionParser(
+                    "indoor_temperature",
+                    12,
+                    _fe_indoor_temperature,
+                    None,
+                    length_in_bytes=2,
+                ),
+                _nonzero("temp_fahrenheit", 21),
+                FunctionParser(
+                    "mode",
+                    31,
+                    lambda data: FE_MODE_TO_INDEX.get(data[0], 5),
+                    5,
+                ),
+                # fan speed is reported as 1-7 (+8=auto), mapped to names by the device
+                IntParser("fan_speed", 34),
+                # vertical louver angle: 0x06 == auto (oscillating)
+                FunctionParser(
+                    "swing",
+                    41,
+                    lambda data: data[0] == FE_SWING_AUTO,
+                    False,
+                ),
+                *FE_LOUVER_ANGLE_PARSERS,
+                _nonzero("eco_mode", 56),
+                _nonzero("sleep_mode", 60),
+            ],
+        )
+        self.is_fe_format = True
         self.capabilities = {
             flag_parser.name: flag_parser.get_value(body)
             for flag_parser in FE_LOUVER_CAPABILITY_PARSERS
         }
-        self.temp_fahrenheit = bool(body[21])
         # attributes not present in the 0xFE payload -> safe defaults
         self.night_light = False
         self.ventilation = False
@@ -349,5 +438,10 @@ class MessageCCResponse(MessageResponse):
             )
             or (self.message_type == MessageType.set and self.body_type == ListTypes.C3)
         ):
-            self.set_body(CCGeneralMessageBody(super().body))
+            body = super().body
+            self.set_body(
+                CCFEMessageBody(body)
+                if is_fe_body(body)
+                else CCLegacyMessageBody(body),
+            )
         self.set_attr()
