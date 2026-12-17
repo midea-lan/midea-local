@@ -917,6 +917,38 @@ class TestMideaCCDeviceFELouvers:
         assert self.device.attributes[DeviceAttributes.horizontal_swing_angle] == 4
         assert self.device.raw_swing_mode == ("on" if value else "off")
 
+    def test_swing_off_returns_to_last_written_angle(self) -> None:
+        """A fixed angle set from here is where swing-off stops next."""
+        self._set(DeviceAttributes.vertical_swing_angle, 5)
+        self._set(DeviceAttributes.swing, True)
+        assert self._set(DeviceAttributes.swing, False) == [
+            [(CCControlId.SWING, 5)],
+        ]
+
+    def test_failed_angle_write_is_not_remembered(self) -> None:
+        """A fixed angle that was not written is not where swing-off stops."""
+        with (
+            patch.object(self.device, "build_send", side_effect=SocketException),
+            pytest.raises(SocketException),
+        ):
+            self.device.set_attribute(DeviceAttributes.vertical_swing_angle.value, 5)
+        assert self._set(DeviceAttributes.swing, False) == [
+            [(CCControlId.SWING, 2)],
+        ]
+
+    def test_angle_without_capability_is_ignored(self) -> None:
+        """An angle byte from a panel without that louver is not kept."""
+        device = self._new_device()
+        device.process_message(_fe_frame(vertical_angle=4))
+        assert device.get_attribute(DeviceAttributes.vertical_swing_angle) is None
+        # support appears later while the louver swings: no stale stop angle
+        device.process_message(_fe_frame(vertical_angle=6, vertical_supported=1))
+        with patch.object(device, "build_send") as mock_send:
+            device.set_attribute(DeviceAttributes.swing.value, False)
+        assert mock_send.call_args_list[0][0][0]._controls == [
+            (CCControlId.SWING, 0x03),
+        ]
+
     def test_swing_off_without_known_angle_uses_default(self) -> None:
         """Without a known fixed angle, the vertical louver stops at the default."""
         device = self._new_device()
