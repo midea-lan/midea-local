@@ -783,6 +783,53 @@ class TestMideaCCDeviceFEHorizontalSwing:
         """A panel with a horizontal louver offers per-axis swing modes."""
         assert self.device.raw_swing_modes == ["off", "vertical", "horizontal", "both"]
 
+    def test_capabilities_reported_once(self) -> None:
+        """Louver capabilities are reported as a status delta only when changed."""
+        device = MideaCCDevice(
+            name="Test Device",
+            device_id=1,
+            ip_address="192.168.1.1",
+            port=6444,
+            token="AA",
+            key="BB",
+            device_protocol=ProtocolVersion.V1,
+            model="test_model",
+            subtype=1,
+        )
+        frame = _fe_frame(horizontal_supported=1, horizontal_angle=4)
+        status = device.process_message(frame)
+        assert status["capabilities"] == {
+            "swing_vertical_angle": False,
+            "swing_horizontal_angle": True,
+        }
+        assert "capabilities" not in device.process_message(frame)
+
+    def test_angle_attributes_follow_capabilities(self) -> None:
+        """Louver angle attributes are only exposed for supported louvers."""
+        attributes = self.device.attributes
+        assert attributes[DeviceAttributes.horizontal_swing_angle] == 4
+        assert DeviceAttributes.vertical_swing_angle not in attributes
+        self.device.process_message(_fe_frame(horizontal_supported=0))
+        assert DeviceAttributes.horizontal_swing_angle not in self.device.attributes
+
+    def test_legacy_device_has_no_louver_capabilities(self) -> None:
+        """A legacy (non-0xFE) device reports no louver capabilities."""
+        device = MideaCCDevice(
+            name="Test Device",
+            device_id=1,
+            ip_address="192.168.1.1",
+            port=6444,
+            token="AA",
+            key="BB",
+            device_protocol=ProtocolVersion.V1,
+            model="test_model",
+            subtype=1,
+        )
+        status = device.process_message(_legacy_frame())
+        assert "capabilities" not in status
+        assert DeviceAttributes.horizontal_swing_angle not in device.attributes
+        assert device.raw_swing_modes == ["off", "on"]
+
     def test_swing_modes_without_horizontal_louver(self) -> None:
         """A panel without a horizontal louver keeps off/on."""
         self.device.process_message(_fe_frame(horizontal_supported=0))
