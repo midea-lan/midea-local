@@ -2053,6 +2053,77 @@ class TestMessageACResponse:
         assert hasattr(response, "error_code")
         assert response.error_code == 0
 
+    def c0_target_temperature(self, body: bytearray) -> float:
+        """Return target_temperature parsed from a C0 response with this body."""
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "target_temperature")
+        return float(response.target_temperature)
+
+    def test_captured_c0_target_temperature_below_17(self) -> None:
+        """Test a C0 response captured from model 00000Q11 at a 16.5 setpoint.
+
+        Byte 13 (raw 4) carries only the integer part, so 16.0 is expected.
+        """
+        frame = bytearray.fromhex(
+            "aa28ac00000000000803c00191667f7f003f000000583b040061000000000000"
+            "000400000000f1d26d",
+        )
+
+        response = MessageACResponse(frame)
+
+        assert hasattr(response, "mode")
+        assert response.mode == 4
+        assert hasattr(response, "target_temperature")
+        # (4 & 0x1F) + 12; the byte 2 0.5 flag (0x91) is not used with byte 13
+        assert response.target_temperature == 16.0
+
+    def test_message_query_c0_target_temperature_low(self) -> None:
+        """Test C0 target temperature below 17 degrees is read from byte 13."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0x81  # Mode 4, byte 2 reports 17 (wrong), no 0.5 increment
+        body[13] = 0x04  # Target temperature 4 + 12
+        assert self.c0_target_temperature(body) == 16.0
+
+        body[2] = 0x91  # Byte 2 0.5 increment flag is not used with byte 13
+        assert self.c0_target_temperature(body) == 16.0
+
+        body[2] = 0x83  # Byte 2 reports 19
+        body[13] = 0x25  # Full dust bit must not leak into the temperature
+        assert self.c0_target_temperature(body) == 17.0
+
+        body[2] = 0x81
+        body[13] = 25  # Highest raw value using the +12 offset
+        assert self.c0_target_temperature(body) == 37.0
+
+    def test_message_query_c0_target_temperature_high_raw(self) -> None:
+        """Test C0 byte 13 raw values above 25 are read as raw - 19 (Lua)."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0x81  # Mode 4, byte 2 reports 17, no 0.5 increment
+        body[13] = 26
+        assert self.c0_target_temperature(body) == 7.0
+
+        body[13] = 31  # Highest value of the 5 bit field
+        assert self.c0_target_temperature(body) == 12.0
+
+        body[2] = 0x91  # Byte 2 0.5 increment flag is not used with byte 13
+        assert self.c0_target_temperature(body) == 12.0
+
+        body[13] = 0x40 | 26  # Fresh filter timeout bit must not leak
+        assert self.c0_target_temperature(body) == 7.0
+
+    def test_message_query_c0_target_temperature_byte_13_unused(self) -> None:
+        """Test C0 target temperature stays in byte 2 when byte 13 has no value."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0b10011010  # Mode 4, target temperature (10) + 16, 0.5 increment
+        body[13] = 0x20  # Only the full dust bit
+        assert self.c0_target_temperature(body) == 26.5
+
     def test_message_b1_error_code(self) -> None:
         """Test error_code parsed from B1 response."""
         self.header[9] = 0x03
