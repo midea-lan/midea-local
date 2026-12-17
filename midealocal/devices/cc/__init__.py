@@ -98,7 +98,7 @@ class MideaCCDevice(MideaClimateDevice):
         "swing_horizontal_angle": DeviceAttributes.horizontal_swing_angle,
     }
 
-    # seconds between 0xFE louver frames: the panel drops a frame that arrives
+    # seconds between 0xFE control frames: the panel drops a frame that arrives
     # while it is still applying the previous one
     FE_FRAME_GAP: ClassVar[float] = 1.5
     _device_swing_modes: ClassVar[Sequence[DeviceSwingMode]] = [
@@ -140,8 +140,11 @@ class MideaCCDevice(MideaClimateDevice):
         self._is_fe_format = False
         # capability flags decoded from 0xFE status responses
         self._capabilities: dict[str, bool] = {}
-        # delayed frames of the louver sequence in progress
-        self._fe_pending: list[asyncio.TimerHandle] = []
+        # 0xFE control frames waiting for FE_FRAME_GAP, as (is_louver, controls)
+        self._fe_queue: list[tuple[bool, list[tuple[CCControlId, int]]]] = []
+        self._fe_timer: asyncio.TimerHandle | None = None
+        # event-loop time of the last 0xFE control frame sent
+        self._fe_last_sent: float | None = None
         # last fixed (non-swinging) louver angles seen, restored when swing stops
         self._fixed_vertical_angle = FE_SWING_DEFAULT_ANGLE
         self._fixed_horizontal_angle = FE_SWING_DEFAULT_ANGLE
@@ -315,46 +318,50 @@ class MideaCCDevice(MideaClimateDevice):
         return super()._str_to_swing_mode(swing_mode)
 
     def _send_fe_sequence(self, frames: list[list[tuple[CCControlId, int]]]) -> None:
-        """Send 0xFE control frames one at a time, spaced FE_FRAME_GAP apart.
+        """Queue a louver sequence, replacing any louver frames not yet sent.
 
-        Starting a sequence cancels the delayed frames of any earlier one, so a
-        superseded request can't send a frame after the newer one.
+        A newer louver request supersedes an older one, so its queued frames
+        are dropped; other queued controls (fan, mode, ...) are kept.
         """
-        self._cancel_fe_sequence()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        for index, frame in enumerate(frames):
-            if index == 0 or loop is None:
-                self._send_fe_control(frame)
-            else:
-                self._fe_pending.append(
-                    loop.call_later(
-                        self.FE_FRAME_GAP * index,
-                        self._send_fe_delayed,
-                        frame,
-                    ),
-                )
+        self._fe_queue = [item for item in self._fe_queue if not item[0]]
+        for frame in frames:
+            self._send_fe_control(frame, louver=True)
 
-    def _send_fe_delayed(self, frame: list[tuple[CCControlId, int]]) -> None:
-        """Send a delayed louver frame; the caller has already returned."""
+    def _fe_pump(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Send queued 0xFE frames, keeping FE_FRAME_GAP between any two."""
+        self._fe_timer = None
+        while self._fe_queue:
+            if self._fe_last_sent is not None:
+                wait = self._fe_last_sent + self.FE_FRAME_GAP - loop.time()
+                if wait > 0:
+                    self._fe_timer = loop.call_later(wait, self._fe_pump_later, loop)
+                    return
+            _, controls = self._fe_queue.pop(0)
+            self._fe_last_sent = loop.time()
+            self.build_send(
+                MessageFEControl(self._message_protocol_version, controls),
+            )
+
+    def _fe_pump_later(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Send queued 0xFE frames from a timer; the callers have returned."""
         try:
-            self._send_fe_control(frame)
+            self._fe_pump(loop)
         except SocketException:
-            _LOGGER.debug("[%s] Delayed louver frame not sent", self.device_id)
-            self._cancel_fe_sequence()
+            _LOGGER.debug("[%s] Queued 0xFE frames dropped", self.device_id)
+            self._clear_fe_queue()
 
-    def _cancel_fe_sequence(self) -> None:
-        """Cancel the delayed frames of the louver sequence in progress."""
-        pending, self._fe_pending = self._fe_pending, []
-        for handle in pending:
-            handle.cancel()
+    def _clear_fe_queue(self) -> None:
+        """Drop queued 0xFE frames and cancel their timer."""
+        self._fe_queue = []
+        if self._fe_timer is not None:
+            self._fe_timer.cancel()
+            self._fe_timer = None
 
     @override
     async def close_socket(self) -> None:
-        """Close socket, dropping louver frames meant for this connection."""
-        self._cancel_fe_sequence()
+        """Close socket, dropping 0xFE frames meant for this connection."""
+        self._clear_fe_queue()
+        self._fe_last_sent = None
         await super().close_socket()
 
     def _set_swing_mode_fe(self, swing_mode: MideaSwingMode) -> None:
@@ -540,11 +547,32 @@ class MideaCCDevice(MideaClimateDevice):
         """Encode a target temperature for the 0xFE control protocol."""
         return int(target_temperature * 2 + 80) & 0xFF
 
-    def _send_fe_control(self, controls: list[tuple[CCControlId, int]]) -> None:
-        """Build and send a 0xFE key-value control frame."""
-        self.build_send(
-            MessageFEControl(self._message_protocol_version, controls),
-        )
+    def _send_fe_control(
+        self,
+        controls: list[tuple[CCControlId, int]],
+        *,
+        louver: bool = False,
+    ) -> None:
+        """Send a 0xFE key-value control frame through the per-device queue.
+
+        A frame goes out at once when FE_FRAME_GAP has passed since the last
+        one (a send error then reaches the caller), otherwise it is sent later
+        from the event loop. Without a running loop it is sent immediately.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.build_send(
+                MessageFEControl(self._message_protocol_version, controls),
+            )
+            return
+        self._fe_queue.append((louver, controls))
+        if self._fe_timer is None:
+            try:
+                self._fe_pump(loop)
+            except SocketException:
+                self._clear_fe_queue()
+                raise
 
     @override
     def set_target_temperature(
@@ -603,7 +631,18 @@ class MideaCCDevice(MideaClimateDevice):
                 controls.append((CCControlId.ECO, 0))
             self._send_fe_control(controls)
         elif attr == DeviceAttributes.swing:
-            self._send_fe_control([(CCControlId.SWING, 0x06 if value else 0x00)])
+            if self._has_horizontal_swing:
+                # the boolean swing attribute means vertical swing; on a panel
+                # with a horizontal louver "off" must stop both louvers. The
+                # state then follows status reports, so it is not cached here.
+                self._set_swing_mode_fe(
+                    DeviceSwingMode.VERTICAL if value else DeviceSwingMode.OFF,
+                )
+                return False
+            self._send_fe_control(
+                [(CCControlId.SWING, 0x06 if value else 0x00)],
+                louver=True,
+            )
         else:
             # other attributes are not supported by the 0xFE control protocol
             return False
