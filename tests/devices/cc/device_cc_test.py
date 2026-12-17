@@ -457,6 +457,10 @@ class TestMideaCCDevice:
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_raw_fan_mode(fan_modes[0])
             mock_send.assert_called_once()
+        expected = next(
+            mode for mode in self.device.fan_modes if mode.name.lower() == fan_modes[0]
+        )
+        assert mock_send.call_args[0][0].fan_speed == int(expected)
 
     def test_set_fan_mode_unsupported(self) -> None:
         """Test unsupported MideaFanMode."""
@@ -552,6 +556,15 @@ class TestMideaCCDeviceFEControl:
             subtype=1,
         )
         self.device.process_message(_fe_frame(fan_speed=3))
+
+    def test_set_raw_fan_mode_sends_fan_speed(self) -> None:
+        """set_raw_fan_mode sends the requested 0xFE fan speed code."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_fan_mode("level_5")
+        mock_send.assert_called_once()
+        message = mock_send.call_args[0][0]
+        assert isinstance(message, MessageFEControl)
+        assert message._controls == [(CCControlId.FAN_SPEED, 5)]
 
     def test_fe_temperature_value(self) -> None:
         """Target temperatures are encoded as value * 2 + 80."""
