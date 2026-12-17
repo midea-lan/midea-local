@@ -1148,11 +1148,11 @@ class TestMideaCCDeviceFEHorizontalSwing:
             self.device.set_raw_swing_mode("off")
             assert mock_send.call_count == 2
 
-    def test_swing_without_horizontal_louver_replaces_pending(
+    def test_swing_without_horizontal_louver_is_sent_at_once(
         self,
         fake_loop: _FakeLoop,
     ) -> None:
-        """On a panel without a horizontal louver a newer request wins too."""
+        """Without a horizontal louver each on/off request is written at once."""
         self.device.process_message(_fe_frame(horizontal_supported=0))
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_attribute(DeviceAttributes.swing.value, True)
@@ -1160,10 +1160,26 @@ class TestMideaCCDeviceFEHorizontalSwing:
             self.device.set_attribute(DeviceAttributes.swing.value, False)
             fake_loop.advance(0.25)
             self.device.set_attribute(DeviceAttributes.swing.value, True)
+            assert self._sent(mock_send) == [
+                [(CCControlId.SWING, 0x06)],
+                [(CCControlId.SWING, 0x00)],
+                [(CCControlId.SWING, 0x06)],
+            ]
+        assert not fake_loop.timers
+
+    def test_swing_without_horizontal_louver_drops_pending_steps(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """An on/off request replaces louver steps still waiting to be sent."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("both")
+            self.device.process_message(_fe_frame(horizontal_supported=0))
+            self.device.set_attribute(DeviceAttributes.swing.value, False)
             fake_loop.advance(10)
         assert self._sent(mock_send) == [
-            [(CCControlId.SWING, 0x06)],
-            [(CCControlId.SWING, 0x06)],
+            [(CCControlId.SWING_MULTIPLE, 1)],
+            [(CCControlId.SWING, 0x00)],
         ]
 
     def test_queued_frame_socket_error_drops_queue(
