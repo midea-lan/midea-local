@@ -70,17 +70,19 @@ python3 -m midealocal.cli -h
 
 #### `midea-local.json` config file
 
-`python3 -m midealocal.cli save` writes your cloud username, password and
-cloud name to `midea-local.json` in the current directory (use `--user` to
-save it to your user config folder instead). Every `midealocal.cli` command
-then loads that file automatically, so you don't have to pass
-`--username`/`--password`/`--cloud-name` again.
+`python3 -m midealocal.cli save` writes your cloud username, password,
+cloud name, and optional region (`--region` / `-r`, e.g. `auto`, `eu`,
+`jp`, `ru`, `us`) to `midea-local.json` in the current directory (use
+`--user` to save it to your user config folder instead). Every
+`midealocal.cli` command then loads that file automatically, so you don't
+have to pass `--username`/`--password`/`--cloud-name`/`--region` again.
 
 ```json
 {
   "username": "user@example.com",
   "password": "your-cloud-password",
-  "cloud_name": "SmartHome"
+  "cloud_name": "SmartHome",
+  "region": "auto"
 }
 ```
 
