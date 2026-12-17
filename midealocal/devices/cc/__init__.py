@@ -16,6 +16,7 @@ from midealocal.base_classes.climate import (
 )
 from midealocal.const import DeviceType
 from midealocal.device import SKIP_ATTRIBUTE, MideaDeviceInitKwargs, SkipAttribute
+from midealocal.exceptions import SocketException
 
 from .message import (
     FE_SWING_AUTO,
@@ -139,6 +140,8 @@ class MideaCCDevice(MideaClimateDevice):
         self._is_fe_format = False
         # capability flags decoded from 0xFE status responses
         self._capabilities: dict[str, bool] = {}
+        # delayed frames of the louver sequence in progress
+        self._fe_pending: list[asyncio.TimerHandle] = []
         # last fixed (non-swinging) louver angles seen, restored when swing stops
         self._fixed_vertical_angle = FE_SWING_DEFAULT_ANGLE
         self._fixed_horizontal_angle = FE_SWING_DEFAULT_ANGLE
@@ -290,6 +293,9 @@ class MideaCCDevice(MideaClimateDevice):
     @override
     def set_swing_mode(self, swing_mode: MideaSwingMode) -> None:
         """Midea CC device set swing mode."""
+        if self._has_horizontal_swing and swing_mode == DeviceSwingMode.ON:
+            # "on" has always meant vertical louver swing; keep accepting it
+            swing_mode = DeviceSwingMode.VERTICAL
         if swing_mode not in self.swing_modes:
             msg = f"[cc] Unsupported swing mode: {swing_mode}"
             raise ValueError(msg)
@@ -301,8 +307,20 @@ class MideaCCDevice(MideaClimateDevice):
             value=swing_mode == DeviceSwingMode.ON,
         )
 
+    @override
+    def _str_to_swing_mode(self, swing_mode: str) -> MideaSwingMode | None:
+        """Resolve a swing mode name, accepting "on" on per-axis panels."""
+        if self._has_horizontal_swing and swing_mode == DeviceSwingMode.ON:
+            return DeviceSwingMode.ON
+        return super()._str_to_swing_mode(swing_mode)
+
     def _send_fe_sequence(self, frames: list[list[tuple[CCControlId, int]]]) -> None:
-        """Send 0xFE control frames one at a time, spaced FE_FRAME_GAP apart."""
+        """Send 0xFE control frames one at a time, spaced FE_FRAME_GAP apart.
+
+        Starting a sequence cancels the delayed frames of any earlier one, so a
+        superseded request can't send a frame after the newer one.
+        """
+        self._cancel_fe_sequence()
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -311,11 +329,33 @@ class MideaCCDevice(MideaClimateDevice):
             if index == 0 or loop is None:
                 self._send_fe_control(frame)
             else:
-                loop.call_later(
-                    self.FE_FRAME_GAP * index,
-                    self._send_fe_control,
-                    frame,
+                self._fe_pending.append(
+                    loop.call_later(
+                        self.FE_FRAME_GAP * index,
+                        self._send_fe_delayed,
+                        frame,
+                    ),
                 )
+
+    def _send_fe_delayed(self, frame: list[tuple[CCControlId, int]]) -> None:
+        """Send a delayed louver frame; the caller has already returned."""
+        try:
+            self._send_fe_control(frame)
+        except SocketException:
+            _LOGGER.debug("[%s] Delayed louver frame not sent", self.device_id)
+            self._cancel_fe_sequence()
+
+    def _cancel_fe_sequence(self) -> None:
+        """Cancel the delayed frames of the louver sequence in progress."""
+        pending, self._fe_pending = self._fe_pending, []
+        for handle in pending:
+            handle.cancel()
+
+    @override
+    async def close_socket(self) -> None:
+        """Close socket, dropping louver frames meant for this connection."""
+        self._cancel_fe_sequence()
+        await super().close_socket()
 
     def _set_swing_mode_fe(self, swing_mode: MideaSwingMode) -> None:
         """Set louver swing on a 0xFE panel with vertical and horizontal louvers.
@@ -323,6 +363,8 @@ class MideaCCDevice(MideaClimateDevice):
         Without swing_multiple a louver only starts swinging while the other one
         is fixed, so the other louver is fixed first and the swinging one is
         started in a later frame. Both-axis swing enables swing_multiple first.
+        The swing mode is not updated here: the sequence takes a few seconds and
+        a frame can be dropped, so it follows the panel's status reports.
         """
         vertical_fixed = (CCControlId.SWING, self._fixed_vertical_angle)
         horizontal_fixed = (CCControlId.HORZ_SWING, self._fixed_horizontal_angle)
@@ -334,23 +376,13 @@ class MideaCCDevice(MideaClimateDevice):
                 [(CCControlId.HORZ_SWING, FE_SWING_AUTO)],
                 [(CCControlId.SWING, FE_SWING_AUTO)],
             ]
-            vertical, horizontal = FE_SWING_AUTO, FE_SWING_AUTO
         elif swing_mode == DeviceSwingMode.VERTICAL:
             frames = [[horizontal_fixed], [(CCControlId.SWING, FE_SWING_AUTO)]]
-            vertical, horizontal = FE_SWING_AUTO, self._fixed_horizontal_angle
         elif swing_mode == DeviceSwingMode.HORIZONTAL:
             frames = [[vertical_fixed], [(CCControlId.HORZ_SWING, FE_SWING_AUTO)]]
-            vertical, horizontal = self._fixed_vertical_angle, FE_SWING_AUTO
         else:
             frames = [[vertical_fixed], [horizontal_fixed]]
-            vertical, horizontal = (
-                self._fixed_vertical_angle,
-                self._fixed_horizontal_angle,
-            )
         self._send_fe_sequence(frames)
-        self._attributes[DeviceAttributes.swing] = vertical == FE_SWING_AUTO
-        self._attributes[DeviceAttributes.vertical_swing_angle] = vertical
-        self._attributes[DeviceAttributes.horizontal_swing_angle] = horizontal
 
     @override
     def current_temperature(self) -> float | None:
@@ -456,6 +488,9 @@ class MideaCCDevice(MideaClimateDevice):
                 DeviceAttributes.aux_heating
             ]
         new_status.update(self._update_capabilities(message))
+        for cap, attr in MideaCCDevice._capabilities_attr.items():
+            if not self._capabilities.get(cap, False):
+                new_status.pop(attr.value, None)
         return new_status
 
     def _update_capabilities(self, message: MessageCCResponse) -> dict[str, Any]:
