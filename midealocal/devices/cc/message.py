@@ -192,7 +192,6 @@ class CCControlId(IntEnum):
     MODE = 0x0012
     FAN_SPEED = 0x0015
     SWING = 0x001C
-    SWING_MULTIPLE = 0x0016
     HORZ_SWING = 0x001E
     ECO = 0x0028
     SLEEP = 0x002C
