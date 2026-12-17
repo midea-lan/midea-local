@@ -566,6 +566,15 @@ class TestMideaCCDeviceFEControl:
         assert isinstance(message, MessageFEControl)
         assert message._controls == [(CCControlId.FAN_SPEED, 5)]
 
+    def test_set_fan_mode_rejects_other_fan_table(self) -> None:
+        """A member of another fan table is rejected even if its value matches."""
+        with (
+            patch.object(self.device, "build_send") as mock_send,
+            pytest.raises(ValueError, match="Unsupported fan mode"),
+        ):
+            self.device.set_fan_mode(CCFanSpeed3Level.MEDIUM)
+        mock_send.assert_not_called()
+
     def test_fe_temperature_value(self) -> None:
         """Target temperatures are encoded as value * 2 + 80."""
         assert self.device._fe_temperature_value(24.0) == 128
