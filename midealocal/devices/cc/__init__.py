@@ -1,5 +1,6 @@
 """Midea local CC device."""
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
@@ -17,6 +18,8 @@ from midealocal.const import DeviceType
 from midealocal.device import SKIP_ATTRIBUTE, MideaDeviceInitKwargs, SkipAttribute
 
 from .message import (
+    FE_SWING_AUTO,
+    FE_SWING_DEFAULT_ANGLE,
     INDEX_TO_FE_MODE,
     CCControlId,
     CCFanSpeed3Level,
@@ -50,6 +53,9 @@ class DeviceAttributes(StrEnum):
     aux_heat_status = "aux_heat_status"
     auto_aux_heat_running = "auto_aux_heat_running"
     temp_fahrenheit = "temp_fahrenheit"
+    horizontal_swing_supported = "horizontal_swing_supported"
+    horizontal_swing_angle = "horizontal_swing_angle"
+    vertical_swing_angle = "vertical_swing_angle"
 
 
 class DeviceHVACMode(MideaHVACMode):
@@ -68,6 +74,9 @@ class DeviceSwingMode(MideaSwingMode):
 
     OFF = "off"
     ON = "on"
+    VERTICAL = "vertical"
+    HORIZONTAL = "horizontal"
+    BOTH = "both"
 
 
 class MideaCCDevice(MideaClimateDevice):
@@ -83,6 +92,9 @@ class MideaCCDevice(MideaClimateDevice):
         DeviceHVACMode.AUTO,
     }
 
+    # seconds between 0xFE louver frames: the panel drops a frame that arrives
+    # while it is still applying the previous one
+    FE_FRAME_GAP: ClassVar[float] = 1.5
     _device_swing_modes: ClassVar[Sequence[DeviceSwingMode]] = [
         DeviceSwingMode.OFF,
         DeviceSwingMode.ON,
@@ -113,11 +125,17 @@ class MideaCCDevice(MideaClimateDevice):
                 DeviceAttributes.indoor_temperature: None,
                 DeviceAttributes.temperature_precision: 1,
                 DeviceAttributes.temp_fahrenheit: False,
+                DeviceAttributes.horizontal_swing_supported: False,
+                DeviceAttributes.horizontal_swing_angle: None,
+                DeviceAttributes.vertical_swing_angle: None,
             },
         )
         self._fan_speeds: type[MideaFanMode] | None = None
         # set once a 0xFE-format response is seen; selects the VRF control path
         self._is_fe_format = False
+        # last fixed (non-swinging) louver angles seen, restored when swing stops
+        self._fixed_vertical_angle = FE_SWING_DEFAULT_ANGLE
+        self._fixed_horizontal_angle = FE_SWING_DEFAULT_ANGLE
         self._settable_attributes.extend(
             [
                 DeviceAttributes.power,
@@ -152,8 +170,22 @@ class MideaCCDevice(MideaClimateDevice):
     @property
     @override
     def swing_modes(self) -> list[MideaSwingMode]:
-        """Midea CC device HVAC modes."""
+        """Midea CC device swing modes."""
+        if self._has_horizontal_swing:
+            return [
+                DeviceSwingMode.OFF,
+                DeviceSwingMode.VERTICAL,
+                DeviceSwingMode.HORIZONTAL,
+                DeviceSwingMode.BOTH,
+            ]
         return list(MideaCCDevice._device_swing_modes)
+
+    @property
+    def _has_horizontal_swing(self) -> bool:
+        """Return True for a 0xFE panel that reports a horizontal louver."""
+        return self._is_fe_format and bool(
+            self._attributes[DeviceAttributes.horizontal_swing_supported],
+        )
 
     @override
     def hvac_mode(self, zone: int | None = None) -> MideaHVACMode | None:
@@ -234,6 +266,18 @@ class MideaCCDevice(MideaClimateDevice):
         swing = self._attributes[DeviceAttributes.swing]
         if not isinstance(swing, bool):
             return None
+        if self._has_horizontal_swing:
+            horizontal = (
+                self._attributes[DeviceAttributes.horizontal_swing_angle]
+                == FE_SWING_AUTO
+            )
+            if swing and horizontal:
+                return DeviceSwingMode.BOTH
+            if swing:
+                return DeviceSwingMode.VERTICAL
+            if horizontal:
+                return DeviceSwingMode.HORIZONTAL
+            return DeviceSwingMode.OFF
         return DeviceSwingMode.ON if swing else DeviceSwingMode.OFF
 
     @override
@@ -242,10 +286,64 @@ class MideaCCDevice(MideaClimateDevice):
         if swing_mode not in self.swing_modes:
             msg = f"[cc] Unsupported swing mode: {swing_mode}"
             raise ValueError(msg)
+        if self._has_horizontal_swing:
+            self._set_swing_mode_fe(swing_mode)
+            return
         self.set_attribute(
             attr=DeviceAttributes.swing,
             value=swing_mode == DeviceSwingMode.ON,
         )
+
+    def _send_fe_sequence(self, frames: list[list[tuple[CCControlId, int]]]) -> None:
+        """Send 0xFE control frames one at a time, spaced FE_FRAME_GAP apart."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        for index, frame in enumerate(frames):
+            if index == 0 or loop is None:
+                self._send_fe_control(frame)
+            else:
+                loop.call_later(
+                    self.FE_FRAME_GAP * index,
+                    self._send_fe_control,
+                    frame,
+                )
+
+    def _set_swing_mode_fe(self, swing_mode: MideaSwingMode) -> None:
+        """Set louver swing on a 0xFE panel with vertical and horizontal louvers.
+
+        Without swing_multiple a louver only starts swinging while the other one
+        is fixed, so the other louver is fixed first and the swinging one is
+        started in a later frame. Both-axis swing enables swing_multiple first.
+        """
+        vertical_fixed = (CCControlId.SWING, self._fixed_vertical_angle)
+        horizontal_fixed = (CCControlId.HORZ_SWING, self._fixed_horizontal_angle)
+        if swing_mode == DeviceSwingMode.BOTH:
+            # swing_multiple only allows both louvers to swing together; each
+            # louver is then started on its own
+            frames = [
+                [(CCControlId.SWING_MULTIPLE, 1)],
+                [(CCControlId.HORZ_SWING, FE_SWING_AUTO)],
+                [(CCControlId.SWING, FE_SWING_AUTO)],
+            ]
+            vertical, horizontal = FE_SWING_AUTO, FE_SWING_AUTO
+        elif swing_mode == DeviceSwingMode.VERTICAL:
+            frames = [[horizontal_fixed], [(CCControlId.SWING, FE_SWING_AUTO)]]
+            vertical, horizontal = FE_SWING_AUTO, self._fixed_horizontal_angle
+        elif swing_mode == DeviceSwingMode.HORIZONTAL:
+            frames = [[vertical_fixed], [(CCControlId.HORZ_SWING, FE_SWING_AUTO)]]
+            vertical, horizontal = self._fixed_vertical_angle, FE_SWING_AUTO
+        else:
+            frames = [[vertical_fixed], [horizontal_fixed]]
+            vertical, horizontal = (
+                self._fixed_vertical_angle,
+                self._fixed_horizontal_angle,
+            )
+        self._send_fe_sequence(frames)
+        self._attributes[DeviceAttributes.swing] = vertical == FE_SWING_AUTO
+        self._attributes[DeviceAttributes.vertical_swing_angle] = vertical
+        self._attributes[DeviceAttributes.horizontal_swing_angle] = horizontal
 
     @override
     def current_temperature(self) -> float | None:
@@ -335,6 +433,12 @@ class MideaCCDevice(MideaClimateDevice):
             new_status[DeviceAttributes.fan_speed.value] = self._attributes[
                 DeviceAttributes.fan_speed
             ]
+        vertical_angle = self._attributes[DeviceAttributes.vertical_swing_angle]
+        if isinstance(vertical_angle, int) and 1 <= vertical_angle < FE_SWING_AUTO:
+            self._fixed_vertical_angle = vertical_angle
+        horizontal_angle = self._attributes[DeviceAttributes.horizontal_swing_angle]
+        if isinstance(horizontal_angle, int) and 1 <= horizontal_angle < FE_SWING_AUTO:
+            self._fixed_horizontal_angle = horizontal_angle
         aux_heating = (
             self._attributes[DeviceAttributes.aux_heat_status] == 1
             or self._attributes[DeviceAttributes.auto_aux_heat_running]
