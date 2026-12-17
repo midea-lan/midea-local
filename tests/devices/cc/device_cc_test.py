@@ -1,5 +1,6 @@
 """Test CC Device."""
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
@@ -51,7 +52,12 @@ def _legacy_frame(
     return _build_message(message_type, body)
 
 
-def _fe_frame(fan_speed: int = 5) -> bytes:
+def _fe_frame(
+    fan_speed: int = 5,
+    vertical_angle: int = 0x06,
+    horizontal_supported: int = 0,
+    horizontal_angle: int = 0,
+) -> bytes:
     """Build a 0xFE VRF panel CC query response frame."""
     body = bytearray(70)
     body[0] = 0x01  # body_type X01
@@ -62,7 +68,9 @@ def _fe_frame(fan_speed: int = 5) -> bytes:
     body[13] = 235  # indoor temperature -> 235 / 10 = 23.5
     body[31] = 0x02  # operational mode COOL -> index 4
     body[34] = fan_speed
-    body[41] = 0x06  # vertical louver auto -> swing on
+    body[41] = vertical_angle  # vertical louver, 0x06 = auto -> swing on
+    body[42] = horizontal_supported  # horizontal louver present
+    body[43] = horizontal_angle  # horizontal louver, 0x06 = auto
     body[56] = 1  # eco on
     body[60] = 1  # sleep on
     return _build_message(MessageType.query, body)
@@ -740,3 +748,143 @@ class TestMideaCCDeviceFEControl:
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_attribute(DeviceAttributes.night_light.value, True)
             mock_send.assert_not_called()
+
+
+class TestMideaCCDeviceFEHorizontalSwing:
+    """Test Midea CC Device 0xFE panel with a horizontal louver."""
+
+    device: MideaCCDevice
+
+    @pytest.fixture(autouse=True)
+    def _setup_device(self) -> None:
+        """Midea CC Device setup in 0xFE mode with a horizontal louver."""
+        self.device = MideaCCDevice(
+            name="Test Device",
+            device_id=1,
+            ip_address="192.168.1.1",
+            port=6444,
+            token="AA",
+            key="BB",
+            device_protocol=ProtocolVersion.V1,
+            model="test_model",
+            subtype=1,
+        )
+        self.device.process_message(
+            _fe_frame(vertical_angle=2, horizontal_supported=1, horizontal_angle=4),
+        )
+
+    def _frames(self, swing_mode: str) -> list[list[tuple[CCControlId, int]]]:
+        """Set a swing mode and return the controls of every frame sent."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode(swing_mode)
+        return [call[0][0]._controls for call in mock_send.call_args_list]
+
+    def test_swing_modes(self) -> None:
+        """A panel with a horizontal louver offers per-axis swing modes."""
+        assert self.device.raw_swing_modes == ["off", "vertical", "horizontal", "both"]
+
+    def test_swing_modes_without_horizontal_louver(self) -> None:
+        """A panel without a horizontal louver keeps off/on."""
+        self.device.process_message(_fe_frame(horizontal_supported=0))
+        assert self.device.raw_swing_modes == ["off", "on"]
+        assert self.device.raw_swing_mode == "on"
+
+    @pytest.mark.parametrize(
+        ("vertical_angle", "horizontal_angle", "expected"),
+        [
+            (2, 4, "off"),
+            (6, 4, "vertical"),
+            (2, 6, "horizontal"),
+            (6, 6, "both"),
+        ],
+    )
+    def test_swing_mode_from_status(
+        self,
+        vertical_angle: int,
+        horizontal_angle: int,
+        expected: str,
+    ) -> None:
+        """The swing mode is derived from both louver angles."""
+        self.device.process_message(
+            _fe_frame(
+                vertical_angle=vertical_angle,
+                horizontal_supported=1,
+                horizontal_angle=horizontal_angle,
+            ),
+        )
+        assert self.device.raw_swing_mode == expected
+
+    def test_set_both(self) -> None:
+        """Both-axis swing enables swing_multiple, then starts each louver."""
+        assert self._frames("both") == [
+            [(CCControlId.SWING_MULTIPLE, 1)],
+            [(CCControlId.HORZ_SWING, 0x06)],
+            [(CCControlId.SWING, 0x06)],
+        ]
+        assert self.device.raw_swing_mode == "both"
+
+    def test_set_vertical_fixes_horizontal_first(self) -> None:
+        """Vertical swing fixes the horizontal louver at its last angle first."""
+        self.device.process_message(
+            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=6),
+        )
+        assert self._frames("vertical") == [
+            [(CCControlId.HORZ_SWING, 4)],
+            [(CCControlId.SWING, 0x06)],
+        ]
+        assert self.device.raw_swing_mode == "vertical"
+
+    def test_set_horizontal_fixes_vertical_first(self) -> None:
+        """Horizontal swing fixes the vertical louver at its last angle first."""
+        assert self._frames("horizontal") == [
+            [(CCControlId.SWING, 2)],
+            [(CCControlId.HORZ_SWING, 0x06)],
+        ]
+        assert self.device.raw_swing_mode == "horizontal"
+
+    def test_set_off_restores_fixed_angles(self) -> None:
+        """Turning swing off returns both louvers to their last fixed angles."""
+        self.device.process_message(
+            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=6),
+        )
+        assert self._frames("off") == [
+            [(CCControlId.SWING, 2)],
+            [(CCControlId.HORZ_SWING, 4)],
+        ]
+        assert self.device.raw_swing_mode == "off"
+
+    def test_set_off_without_known_angles_uses_default(self) -> None:
+        """Without a known fixed angle, louvers stop at the default angle."""
+        self.device = MideaCCDevice(
+            name="Test Device",
+            device_id=1,
+            ip_address="192.168.1.1",
+            port=6444,
+            token="AA",
+            key="BB",
+            device_protocol=ProtocolVersion.V1,
+            model="test_model",
+            subtype=1,
+        )
+        self.device.process_message(
+            _fe_frame(vertical_angle=6, horizontal_supported=1, horizontal_angle=6),
+        )
+        assert self._frames("off") == [
+            [(CCControlId.SWING, 0x03)],
+            [(CCControlId.HORZ_SWING, 0x03)],
+        ]
+
+    def test_frames_are_spaced_in_event_loop(self) -> None:
+        """Inside an event loop, later louver frames are delayed."""
+        self.device.FE_FRAME_GAP = 0.1
+
+        async def run() -> None:
+            with patch.object(self.device, "build_send") as mock_send:
+                self.device.set_raw_swing_mode("both")
+                assert mock_send.call_count == 1
+                await asyncio.sleep(0.15)
+                assert mock_send.call_count == 2
+                await asyncio.sleep(0.1)
+                assert mock_send.call_count == 3
+
+        asyncio.run(run())
