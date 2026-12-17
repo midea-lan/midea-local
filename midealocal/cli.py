@@ -56,6 +56,7 @@ class MideaCLI:
         if not hasattr(self, "session"):
             self.session = aiohttp.ClientSession()
 
+        region = getattr(self.namespace, "region", None)
         if (
             not self.namespace.cloud_name
             or not self.namespace.username
@@ -69,6 +70,7 @@ class MideaCLI:
                 session=self.session,
                 account=default_cloud["username"],
                 password=default_cloud["password"],
+                region=region,
             )
 
         return get_midea_cloud(
@@ -76,7 +78,7 @@ class MideaCLI:
             session=self.session,
             account=self.namespace.username,
             password=self.namespace.password,
-            region=getattr(self.namespace, "region", None),
+            region=region,
         )
 
     async def _load_devices_cache(self) -> list[object]:

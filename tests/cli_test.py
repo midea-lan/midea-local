@@ -148,6 +148,15 @@ class TestMideaCLI(IsolatedAsyncioTestCase):
         assert isinstance(cloud, SmartHomeCloud)
         assert cloud._api_url == "https://mp-jp-prod.appsmb.com"
 
+        # test preset-account fallback also forwards region
+        self.namespace.cloud_name = None
+        self.namespace.region = "eu"
+        with patch("aiohttp.ClientSession", return_value=mock_session_instance):
+            cloud = await self.cli._get_cloud()
+
+        assert isinstance(cloud, MideaAirCloud)
+        assert cloud._api_url == "https://mapp-eu.appsmb.com"  # codespell:ignore
+
     async def test_get_keys(self) -> None:
         """Test get keys."""
         mock_cloud = AsyncMock()
