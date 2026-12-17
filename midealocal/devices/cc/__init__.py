@@ -225,7 +225,10 @@ class MideaCCDevice(MideaClimateDevice):
         if self._fan_speeds is None or fan_mode not in self._fan_speeds:
             msg = f"[cc] Unsupported fan mode: {fan_mode}"
             raise ValueError(msg)
-        self.set_attribute(attr=DeviceAttributes.fan_speed, value=fan_mode)
+        self.set_attribute(
+            attr=DeviceAttributes.fan_speed,
+            value=fan_mode.name.lower(),
+        )
 
     @property
     @override
