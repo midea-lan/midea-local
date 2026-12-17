@@ -19,6 +19,8 @@ FE_FORMAT_BYTE = 0xFE
 MAX_VALID_INDOOR_TEMP = 60
 # vertical louver angle value meaning "auto / oscillating"
 FE_SWING_AUTO = 0x06
+# louver angle used when a louver stops swinging and no fixed angle is known
+FE_SWING_DEFAULT_ANGLE = 0x03
 
 
 class CCHeatStatus(IntEnum):
@@ -188,6 +190,8 @@ class CCControlId(IntEnum):
     MODE = 0x0012
     FAN_SPEED = 0x0015
     SWING = 0x001C
+    SWING_MULTIPLE = 0x0016
+    HORZ_SWING = 0x001E
     ECO = 0x0028
     SLEEP = 0x002C
 
@@ -302,6 +306,10 @@ class CCGeneralMessageBody(MessageBody):
         self.sleep_mode = bool(body[60])
         # vertical louver angle: 0x06 == auto (oscillating)
         self.swing = body[41] == FE_SWING_AUTO
+        # horizontal louver: body[42] = supported flag, body[43] = angle
+        self.horizontal_swing_supported = bool(body[42])
+        self.horizontal_swing_angle = body[43]
+        self.vertical_swing_angle = body[41]
         self.temp_fahrenheit = bool(body[21])
         # attributes not present in the 0xFE payload -> safe defaults
         self.night_light = False
