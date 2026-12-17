@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Iterator
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1005,10 +1005,19 @@ class TestMideaCCDeviceFEHorizontalSwing:
         assert status[DeviceAttributes.horizontal_swing_angle.value] == 5
         assert DeviceAttributes.vertical_swing_angle.value not in status
 
+    @staticmethod
+    def _connect(device: MideaCCDevice) -> None:
+        """Give the device an open connection."""
+        device._writer = MagicMock(
+            is_closing=MagicMock(return_value=False),
+            wait_closed=AsyncMock(),
+        )
+
     @pytest.fixture
     def fake_loop(self) -> Iterator[_FakeLoop]:
-        """Run the device's 0xFE frame queue on a manual clock."""
+        """Run the device's louver steps on a manual clock, connected."""
         loop = _FakeLoop()
+        self._connect(self.device)
         with patch(
             "midealocal.devices.cc.asyncio.get_running_loop",
             return_value=loop,
@@ -1063,20 +1072,40 @@ class TestMideaCCDeviceFEHorizontalSwing:
             fake_loop.advance(0.1)
             assert self._sent(mock_send)[1] == [(CCControlId.SWING, 2)]
 
-    def test_other_controls_share_the_gap(self, fake_loop: _FakeLoop) -> None:
-        """Other controls wait for the gap and survive a newer louver request."""
+    def test_other_controls_are_sent_at_once(self, fake_loop: _FakeLoop) -> None:
+        """Other controls never wait; the next louver step waits after them."""
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_raw_swing_mode("both")
+            fake_loop.advance(1.0)
             self.device.set_attribute(DeviceAttributes.eco_mode.value, True)
-            self.device.set_raw_swing_mode("off")
-            assert mock_send.call_count == 1
+            assert mock_send.call_count == 2
+            fake_loop.advance(1.4)
+            assert mock_send.call_count == 2
+            fake_loop.advance(0.1)
+            assert mock_send.call_count == 3
             fake_loop.advance(10)
             assert self._sent(mock_send) == [
                 [(CCControlId.SWING_MULTIPLE, 1)],
                 [(CCControlId.ECO, 1), (CCControlId.SLEEP, 0)],
-                [(CCControlId.SWING, 2)],
-                [(CCControlId.HORZ_SWING, 4)],
+                [(CCControlId.HORZ_SWING, 0x06)],
+                [(CCControlId.SWING, 0x06)],
             ]
+
+    def test_other_control_socket_error_reaches_caller(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """A failed write of another control raises while louver steps wait."""
+        with patch.object(
+            self.device,
+            "build_send",
+            side_effect=[None, SocketException],
+        ):
+            self.device.set_raw_swing_mode("both")
+            with pytest.raises(SocketException):
+                self.device.set_attribute(DeviceAttributes.power.value, False)
+        # it was written at once, not left behind the pending louver steps
+        assert len(fake_loop.timers) == 1
 
     def test_close_socket_drops_queued_frames(self, fake_loop: _FakeLoop) -> None:
         """Closing the connection drops queued frames and resets the gap."""
@@ -1085,8 +1114,57 @@ class TestMideaCCDeviceFEHorizontalSwing:
             asyncio.run(self.device.close_socket())
             fake_loop.advance(10)
             assert mock_send.call_count == 1
+            self._connect(self.device)
             self.device.set_raw_swing_mode("off")
             assert mock_send.call_count == 2
+
+    def test_louver_request_without_connection_fails(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """Without a connection a louver request raises and queues nothing."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_swing_mode("vertical")
+            asyncio.run(self.device.close_socket())
+            with pytest.raises(SocketException):
+                self.device.set_raw_swing_mode("off")
+            # the reconnect must not pick up the failed request
+            self._connect(self.device)
+            fake_loop.advance(10)
+        assert self._sent(mock_send) == [[(CCControlId.HORZ_SWING, 4)]]
+        assert all(timer.cancelled for timer in fake_loop.timers)
+        assert self.device.raw_swing_mode == "vertical"
+
+    @pytest.mark.usefixtures("fake_loop")
+    def test_failed_write_does_not_delay_the_next(self) -> None:
+        """A write that failed does not count for the frame gap."""
+        with patch.object(
+            self.device,
+            "build_send",
+            side_effect=[SocketException, None],
+        ) as mock_send:
+            with pytest.raises(SocketException):
+                self.device.set_raw_swing_mode("off")
+            self.device.set_raw_swing_mode("off")
+            assert mock_send.call_count == 2
+
+    def test_swing_without_horizontal_louver_replaces_pending(
+        self,
+        fake_loop: _FakeLoop,
+    ) -> None:
+        """On a panel without a horizontal louver a newer request wins too."""
+        self.device.process_message(_fe_frame(horizontal_supported=0))
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_attribute(DeviceAttributes.swing.value, True)
+            fake_loop.advance(0.25)
+            self.device.set_attribute(DeviceAttributes.swing.value, False)
+            fake_loop.advance(0.25)
+            self.device.set_attribute(DeviceAttributes.swing.value, True)
+            fake_loop.advance(10)
+        assert self._sent(mock_send) == [
+            [(CCControlId.SWING, 0x06)],
+            [(CCControlId.SWING, 0x06)],
+        ]
 
     def test_queued_frame_socket_error_drops_queue(
         self,
