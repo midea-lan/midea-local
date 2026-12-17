@@ -370,8 +370,9 @@ class MideaCCDevice(MideaClimateDevice):
         Without swing_multiple a louver only starts swinging while the other one
         is fixed, so the other louver is fixed first and the swinging one is
         started in a later frame. Both-axis swing enables swing_multiple first.
-        The swing mode is not updated here: the sequence takes a few seconds and
-        a frame can be dropped, so it follows the panel's status reports.
+        The panel applies only the last control of a frame, so each step is a
+        frame of its own. The requested state is cached right away; the next
+        status report corrects it if a frame was dropped.
         """
         vertical_fixed = (CCControlId.SWING, self._fixed_vertical_angle)
         horizontal_fixed = (CCControlId.HORZ_SWING, self._fixed_horizontal_angle)
@@ -383,13 +384,23 @@ class MideaCCDevice(MideaClimateDevice):
                 [(CCControlId.HORZ_SWING, FE_SWING_AUTO)],
                 [(CCControlId.SWING, FE_SWING_AUTO)],
             ]
+            vertical, horizontal = FE_SWING_AUTO, FE_SWING_AUTO
         elif swing_mode == DeviceSwingMode.VERTICAL:
             frames = [[horizontal_fixed], [(CCControlId.SWING, FE_SWING_AUTO)]]
+            vertical, horizontal = FE_SWING_AUTO, self._fixed_horizontal_angle
         elif swing_mode == DeviceSwingMode.HORIZONTAL:
             frames = [[vertical_fixed], [(CCControlId.HORZ_SWING, FE_SWING_AUTO)]]
+            vertical, horizontal = self._fixed_vertical_angle, FE_SWING_AUTO
         else:
             frames = [[vertical_fixed], [horizontal_fixed]]
+            vertical, horizontal = (
+                self._fixed_vertical_angle,
+                self._fixed_horizontal_angle,
+            )
         self._send_fe_sequence(frames)
+        self._attributes[DeviceAttributes.swing] = vertical == FE_SWING_AUTO
+        self._attributes[DeviceAttributes.vertical_swing_angle] = vertical
+        self._attributes[DeviceAttributes.horizontal_swing_angle] = horizontal
 
     @override
     def current_temperature(self) -> float | None:
@@ -633,16 +644,15 @@ class MideaCCDevice(MideaClimateDevice):
         elif attr == DeviceAttributes.swing:
             if self._has_horizontal_swing:
                 # the boolean swing attribute means vertical swing; on a panel
-                # with a horizontal louver "off" must stop both louvers. The
-                # state then follows status reports, so it is not cached here.
+                # with a horizontal louver "off" must stop both louvers
                 self._set_swing_mode_fe(
                     DeviceSwingMode.VERTICAL if value else DeviceSwingMode.OFF,
                 )
-                return False
-            self._send_fe_control(
-                [(CCControlId.SWING, 0x06 if value else 0x00)],
-                louver=True,
-            )
+            else:
+                self._send_fe_control(
+                    [(CCControlId.SWING, 0x06 if value else 0x00)],
+                    louver=True,
+                )
         else:
             # other attributes are not supported by the 0xFE control protocol
             return False
