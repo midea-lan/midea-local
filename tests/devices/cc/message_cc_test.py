@@ -18,7 +18,7 @@ from midealocal.devices.cc.message import (
     MessageQuery,
     MessageSet,
 )
-from midealocal.message import ListTypes, MessageType
+from midealocal.message import ListTypes, MessageBodyError, MessageType
 
 
 class TestCCMessageBase:
@@ -182,6 +182,20 @@ class TestCCFEMessageBody:
             message = CCFEMessageBody(body)
             for name, value in _fe_reference(body).items():
                 assert getattr(message, name) == value, (name, body.hex())
+
+
+@pytest.mark.parametrize(
+    ("body_class", "body"),
+    [
+        (CCLegacyMessageBody, bytearray([0x01, 0x84]) + bytearray(18)),
+        (CCFEMessageBody, bytearray([0x01, 0xFE]) + bytearray(58)),
+    ],
+    ids=["legacy", "fe"],
+)
+def test_truncated_body_rejected(body_class: type, body: bytearray) -> None:
+    """A status body too short for its layout is rejected, not defaulted."""
+    with pytest.raises(MessageBodyError, match="too short"):
+        body_class(body)
 
 
 class TestCCMessageResponseBody:
