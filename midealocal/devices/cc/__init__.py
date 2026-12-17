@@ -1,6 +1,7 @@
 """Midea local CC device."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
@@ -140,8 +141,8 @@ class MideaCCDevice(MideaClimateDevice):
         self._is_fe_format = False
         # capability flags decoded from 0xFE status responses
         self._capabilities: dict[str, bool] = {}
-        # 0xFE control frames waiting for FE_FRAME_GAP, as (is_louver, controls)
-        self._fe_queue: list[tuple[bool, list[tuple[CCControlId, int]]]] = []
+        # louver steps waiting for FE_FRAME_GAP, one 0xFE control frame each
+        self._fe_queue: list[list[tuple[CCControlId, int]]] = []
         self._fe_timer: asyncio.TimerHandle | None = None
         # event-loop time of the last 0xFE control frame sent
         self._fe_last_sent: float | None = None
@@ -318,17 +319,36 @@ class MideaCCDevice(MideaClimateDevice):
         return super()._str_to_swing_mode(swing_mode)
 
     def _send_fe_sequence(self, frames: list[list[tuple[CCControlId, int]]]) -> None:
-        """Queue a louver sequence, replacing any louver frames not yet sent.
+        """Send a louver sequence, one frame at a time, FE_FRAME_GAP apart.
 
-        A newer louver request supersedes an older one, so its queued frames
-        are dropped; other queued controls (fan, mode, ...) are kept.
+        The panel applies only the last control of a frame and drops a frame
+        sent right after another one, so each step is a frame of its own. A
+        newer sequence replaces the steps of an older one not yet sent. The
+        first step goes out at once when the gap allows it, so a send error
+        reaches the caller; the rest are sent later from the event loop.
+        Without a running loop all steps are sent immediately.
         """
-        self._fe_queue = [item for item in self._fe_queue if not item[0]]
-        for frame in frames:
-            self._send_fe_control(frame, louver=True)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            for controls in frames:
+                self.build_send(
+                    MessageFEControl(self._message_protocol_version, controls),
+                )
+            return
+        self._clear_fe_queue()
+        if not self._writer or self._writer.is_closing():
+            # nothing to queue on: fail now, as an immediate send would
+            raise SocketException
+        self._fe_queue = list(frames)
+        try:
+            self._fe_pump(loop)
+        except SocketException:
+            self._clear_fe_queue()
+            raise
 
     def _fe_pump(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Send queued 0xFE frames, keeping FE_FRAME_GAP between any two."""
+        """Send queued louver steps, keeping FE_FRAME_GAP after any frame."""
         self._fe_timer = None
         while self._fe_queue:
             if self._fe_last_sent is not None:
@@ -336,18 +356,18 @@ class MideaCCDevice(MideaClimateDevice):
                 if wait > 0:
                     self._fe_timer = loop.call_later(wait, self._fe_pump_later, loop)
                     return
-            _, controls = self._fe_queue.pop(0)
-            self._fe_last_sent = loop.time()
+            controls = self._fe_queue.pop(0)
             self.build_send(
                 MessageFEControl(self._message_protocol_version, controls),
             )
+            self._fe_last_sent = loop.time()
 
     def _fe_pump_later(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Send queued 0xFE frames from a timer; the callers have returned."""
+        """Send queued louver steps from a timer; the callers have returned."""
         try:
             self._fe_pump(loop)
         except SocketException:
-            _LOGGER.debug("[%s] Queued 0xFE frames dropped", self.device_id)
+            _LOGGER.debug("[%s] Queued louver steps dropped", self.device_id)
             self._clear_fe_queue()
 
     def _clear_fe_queue(self) -> None:
@@ -558,32 +578,14 @@ class MideaCCDevice(MideaClimateDevice):
         """Encode a target temperature for the 0xFE control protocol."""
         return int(target_temperature * 2 + 80) & 0xFF
 
-    def _send_fe_control(
-        self,
-        controls: list[tuple[CCControlId, int]],
-        *,
-        louver: bool = False,
-    ) -> None:
-        """Send a 0xFE key-value control frame through the per-device queue.
+    def _send_fe_control(self, controls: list[tuple[CCControlId, int]]) -> None:
+        """Send a 0xFE key-value control frame now.
 
-        A frame goes out at once when FE_FRAME_GAP has passed since the last
-        one (a send error then reaches the caller), otherwise it is sent later
-        from the event loop. Without a running loop it is sent immediately.
+        Pending louver steps then wait FE_FRAME_GAP from this frame.
         """
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.build_send(
-                MessageFEControl(self._message_protocol_version, controls),
-            )
-            return
-        self._fe_queue.append((louver, controls))
-        if self._fe_timer is None:
-            try:
-                self._fe_pump(loop)
-            except SocketException:
-                self._clear_fe_queue()
-                raise
+        self.build_send(MessageFEControl(self._message_protocol_version, controls))
+        with contextlib.suppress(RuntimeError):
+            self._fe_last_sent = asyncio.get_running_loop().time()
 
     @override
     def set_target_temperature(
@@ -649,9 +651,8 @@ class MideaCCDevice(MideaClimateDevice):
                     DeviceSwingMode.VERTICAL if value else DeviceSwingMode.OFF,
                 )
             else:
-                self._send_fe_control(
-                    [(CCControlId.SWING, 0x06 if value else 0x00)],
-                    louver=True,
+                self._send_fe_sequence(
+                    [[(CCControlId.SWING, 0x06 if value else 0x00)]],
                 )
         else:
             # other attributes are not supported by the 0xFE control protocol
