@@ -651,9 +651,10 @@ class MideaCCDevice(MideaClimateDevice):
                     DeviceSwingMode.VERTICAL if value else DeviceSwingMode.OFF,
                 )
             else:
-                self._send_fe_sequence(
-                    [[(CCControlId.SWING, 0x06 if value else 0x00)]],
-                )
+                # a single frame: drop any louver steps still pending and
+                # write it at once, like the other controls
+                self._clear_fe_queue()
+                self._send_fe_control([(CCControlId.SWING, 0x06 if value else 0x00)])
         else:
             # other attributes are not supported by the 0xFE control protocol
             return False
