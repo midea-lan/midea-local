@@ -12,6 +12,7 @@ from midealocal.message import (
     IntParser,
     ListTypes,
     MessageBody,
+    MessageBodyError,
     MessageRequest,
     MessageResponse,
     MessageType,
@@ -278,6 +279,18 @@ FE_LOUVER_CAPABILITY_PARSERS = (
 )
 
 
+# shortest status bodies holding every field each layout decodes
+LEGACY_BODY_MIN_LENGTH = 21
+FE_BODY_MIN_LENGTH = 61
+
+
+def _check_length(body: bytearray, min_length: int) -> None:
+    """Reject a truncated status body instead of decoding parser defaults."""
+    if len(body) < min_length:
+        msg = f"CC status body too short: {len(body)} < {min_length} bytes"
+        raise MessageBodyError(msg)
+
+
 def is_fe_body(body: bytearray) -> bool:
     """Return True for a 0xFE VRF panel status payload."""
     # Newer VRF panel controllers (e.g. 171PNL01 / 171PANEL) answer the X01
@@ -315,6 +328,7 @@ class CCLegacyMessageBody(MessageBody, _CCStatusFields):
 
     def __init__(self, body: bytearray) -> None:
         """Initialize CC legacy message body."""
+        _check_length(body, LEGACY_BODY_MIN_LENGTH)
         super().__init__(
             body,
             parser_list=[
@@ -373,6 +387,7 @@ class CCFEMessageBody(MessageBody, _CCStatusFields):
 
     def __init__(self, body: bytearray) -> None:
         """Initialize CC 0xFE message body."""
+        _check_length(body, FE_BODY_MIN_LENGTH)
         super().__init__(
             body,
             parser_list=[
