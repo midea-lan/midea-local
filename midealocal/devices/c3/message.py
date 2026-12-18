@@ -15,6 +15,11 @@ TEMP_NEG_VALUE = 127
 ECO_FUNCTION_STATE_MASK = 0x01
 ECO_TIMER_STATE_MASK = 0x02
 
+# Raw 0x10 (UNITPARA) power/energy values are in 0.01 kW / 0.01 kWh units
+# (uint16_t_100 / uint32_t_100 in lua/c3/T_0000_C3_17100003_2024011601.lua).
+POWER_UNIT_TO_WATTS = 10
+ENERGY_UNIT_TO_KWH = 100
+
 
 class C3SilentLevel(IntEnum):
     """C3 Silent Level."""
@@ -456,43 +461,50 @@ class C3UnitParaBody(MessageBody):
         self.idu_t1s2 = body[data_offset + 53]
         self.water_flower = body[data_offset + 54] * 256 + body[data_offset + 55]
         self.odu_plan_vol_lmt = body[data_offset + 56]
-        self.current_unit_capacity = body[data_offset + 57]
+        self.current_unit_capacity = (
+            (body[data_offset + 57] << 8) + body[data_offset + 58]
+        ) * POWER_UNIT_TO_WATTS
         self.sphera_ahs_voltage = body[data_offset + 59]
         self.temp_t4a_ver = body[data_offset + 60]
         self.water_pressure = body[data_offset + 61] * 256 + body[data_offset + 62]
         self.room_rel_hum = body[data_offset + 63]
-        self.pwm_pump_out = body[data_offset + 63]
+        self.pwm_pump_out = body[data_offset + 64]
         self.total_electricity0 = (
             (body[data_offset + 66] << 24)
             + (body[data_offset + 67] << 16)
             + (body[data_offset + 68] << 8)
-            + (body[data_offset + 69])
-        )
+            + body[data_offset + 69]
+        ) / ENERGY_UNIT_TO_KWH
         self.total_thermal0 = (
             (body[data_offset + 70] << 24)
             + (body[data_offset + 71] << 16)
             + (body[data_offset + 72] << 8)
-            + (body[data_offset + 73])
-        )
+            + body[data_offset + 73]
+        ) / ENERGY_UNIT_TO_KWH
         self.heat_elec_total_consum0 = (
             (body[data_offset + 74] << 24)
             + (body[data_offset + 75] << 16)
             + (body[data_offset + 76] << 8)
-            + (body[data_offset + 77])
-        )
+            + body[data_offset + 77]
+        ) / ENERGY_UNIT_TO_KWH
         self.heat_elec_total_capacity0 = (
             (body[data_offset + 78] << 24)
             + (body[data_offset + 79] << 16)
             + (body[data_offset + 80] << 8)
-            + (body[data_offset + 81])
-        )
-        self.instant_power0 = (body[data_offset + 82] << 8) + (body[data_offset + 83])
-        self.instant_renew_power0 = (body[data_offset + 84] << 8) + (
-            body[data_offset + 85]
-        )
-        self.total_renew_power0 = (body[data_offset + 84] << 8) + (
-            body[data_offset + 85]
-        )
+            + body[data_offset + 81]
+        ) / ENERGY_UNIT_TO_KWH
+        self.instant_power0 = (
+            (body[data_offset + 82] << 8) + body[data_offset + 83]
+        ) * POWER_UNIT_TO_WATTS
+        self.instant_renew_power0 = (
+            (body[data_offset + 84] << 8) + body[data_offset + 85]
+        ) * POWER_UNIT_TO_WATTS
+        self.total_renew_power0 = (
+            (body[data_offset + 86] << 24)
+            + (body[data_offset + 87] << 16)
+            + (body[data_offset + 88] << 8)
+            + body[data_offset + 89]
+        ) / ENERGY_UNIT_TO_KWH
 
 
 class MessageC3Response(MessageResponse):
