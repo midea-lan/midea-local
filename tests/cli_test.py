@@ -138,6 +138,25 @@ class TestMideaCLI(IsolatedAsyncioTestCase):
         assert isinstance(cloud, MideaAirCloud)
         assert cloud._session == mock_session_instance
 
+    async def test_get_cloud_with_region(self) -> None:
+        """Test _get_cloud forwards region to get_midea_cloud."""
+        mock_session_instance = AsyncMock()
+        self.namespace.region = "jp"
+        with patch("aiohttp.ClientSession", return_value=mock_session_instance):
+            cloud = await self.cli._get_cloud()
+
+        assert isinstance(cloud, SmartHomeCloud)
+        assert cloud._api_url == "https://mp-jp-prod.appsmb.com"
+
+        # test preset-account fallback also forwards region
+        self.namespace.cloud_name = None
+        self.namespace.region = "eu"
+        with patch("aiohttp.ClientSession", return_value=mock_session_instance):
+            cloud = await self.cli._get_cloud()
+
+        assert isinstance(cloud, MideaAirCloud)
+        assert cloud._api_url == "https://mapp-eu.appsmb.com"  # codespell:ignore
+
     async def test_get_keys(self) -> None:
         """Test get keys."""
         mock_cloud = AsyncMock()
@@ -692,6 +711,28 @@ class TestMideaCLI(IsolatedAsyncioTestCase):
                 ),
             )
             mock_path_instance.chmod.assert_called_once_with(0o600)
+
+    def test_save_with_region(self) -> None:
+        """Test save writes region when configured."""
+        mock_path_instance = MagicMock()
+        self.namespace.region = "jp"
+        with patch(
+            "midealocal.cli.get_config_file_path",
+            return_value=mock_path_instance,
+        ):
+            self.cli.save()
+
+        handle = mock_path_instance.open.return_value.__enter__.return_value
+        handle.write.assert_called_once_with(
+            json.dumps(
+                {
+                    "username": self.namespace.username,
+                    "password": self.namespace.password,
+                    "cloud_name": self.namespace.cloud_name,
+                    "region": "jp",
+                },
+            ),
+        )
 
     async def test_download(self) -> None:
         """Test download."""
@@ -1248,3 +1289,47 @@ class TestMideaCLI(IsolatedAsyncioTestCase):
     def test_get_devices_cache_path(self) -> None:
         """Test get devices cache path."""
         assert get_devices_cache_path() == Path("midea-devices.json")
+
+    def test_main_region_arg_and_config(self) -> None:
+        """Test main parses --region/-r and merges region from config file."""
+        with TemporaryDirectory() as tmpdir:
+            config_file = Path(tmpdir) / "midea-local.json"
+            config_file.write_text(
+                json.dumps(
+                    {
+                        "username": "configuser",
+                        "password": "configpass",
+                        "region": "eu",
+                    },
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(sys, "argv", ["midealocal", "discover"]),
+                patch(
+                    "midealocal.cli.get_config_file_path",
+                    return_value=config_file,
+                ),
+                patch.object(MideaCLI, "run") as mock_run,
+                pytest.raises(SystemExit) as exit_info,
+            ):
+                main()
+
+            assert exit_info.value.code == 0
+            namespace = mock_run.call_args[0][0]
+            assert namespace.region == "eu"
+
+            with (
+                patch.object(sys, "argv", ["midealocal", "discover", "-r", "JP"]),
+                patch(
+                    "midealocal.cli.get_config_file_path",
+                    return_value=config_file,
+                ),
+                patch.object(MideaCLI, "run") as mock_run,
+                pytest.raises(SystemExit) as exit_info,
+            ):
+                main()
+
+            assert exit_info.value.code == 0
+            namespace = mock_run.call_args[0][0]
+            assert namespace.region == "jp"
