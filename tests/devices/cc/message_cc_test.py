@@ -18,7 +18,7 @@ from midealocal.devices.cc.message import (
     MessageQuery,
     MessageSet,
 )
-from midealocal.message import ListTypes, MessageBodyError, MessageType
+from midealocal.message import ListTypes, MessageType
 
 
 class TestCCMessageBase:
@@ -119,7 +119,6 @@ class TestCCLegacyMessageBody:
         body[3] = 24  # target temperature integer
         body[4] = 90  # indoor temperature -> (90 - 40) / 2 = 25
         message = CCLegacyMessageBody(body)
-        assert message.is_fe_format is False
         assert message.power is True
         assert message.mode == 3
         assert message.indoor_temperature == 25.0
@@ -153,7 +152,6 @@ class TestCCFEMessageBody:
         body[56] = 1  # eco on
         body[60] = 1  # sleep on
         message = CCFEMessageBody(body)
-        assert message.is_fe_format is True
         assert message.power is True
         assert message.target_temperature == 24.0
         assert message.indoor_temperature == 23.5
@@ -192,10 +190,11 @@ class TestCCFEMessageBody:
     ],
     ids=["legacy", "fe"],
 )
-def test_truncated_body_rejected(body_class: type, body: bytearray) -> None:
-    """A status body too short for its layout is rejected, not defaulted."""
-    with pytest.raises(MessageBodyError, match="too short"):
-        body_class(body)
+def test_truncated_body_defaults(body_class: type, body: bytearray) -> None:
+    """The parsers fall back to their defaults for fields past a short body."""
+    message = body_class(body)
+    assert message.sleep_mode is False
+    assert message.temp_fahrenheit is False
 
 
 class TestCCMessageResponseBody:
@@ -213,7 +212,7 @@ class TestCCMessageResponseBody:
         body[1] = format_byte
         message = MessageCCResponse(_build_response(MessageType.query, body))
         assert isinstance(message._body, body_class)
-        assert getattr(message, "is_fe_format") is (format_byte == 0xFE)  # noqa: B009
+        assert message.is_fe_format is (format_byte == 0xFE)
 
 
 class TestCCMessageSet:

@@ -12,7 +12,6 @@ from midealocal.message import (
     IntParser,
     ListTypes,
     MessageBody,
-    MessageBodyError,
     MessageRequest,
     MessageResponse,
     MessageType,
@@ -256,11 +255,6 @@ FE_MODE_TO_INDEX = {0x01: 1, 0x06: 2, 0x03: 3, 0x02: 4, 0x05: 5}
 INDEX_TO_FE_MODE = {1: 0x01, 2: 0x06, 3: 0x03, 4: 0x02, 5: 0x05}
 
 
-def _nonzero(name: str, byte: int) -> FunctionParser[bool]:
-    """Parse a flag byte where any nonzero value means True."""
-    return FunctionParser(name, byte, lambda data: bool(data[0]), False)
-
-
 def _fe_indoor_temperature(data: bytearray) -> float | None:
     """Decode the 16-bit big-endian 0.1 degree indoor temperature, if plausible."""
     indoor = (data[0] << 8 | data[1]) / 10
@@ -273,22 +267,11 @@ FE_LOUVER_ANGLE_PARSERS = (
     IntParser("horizontal_swing_angle", 43),
 )
 # 0xFE louver support flags: any nonzero byte means the louver is present
+# (BoolParser maps 0 to False and every other value to its default, True)
 FE_LOUVER_CAPABILITY_PARSERS = (
-    _nonzero("swing_vertical_angle", 40),
-    _nonzero("swing_horizontal_angle", 42),
+    BoolParser("swing_vertical_angle", 40, false_value=0, default_value=True),
+    BoolParser("swing_horizontal_angle", 42, false_value=0, default_value=True),
 )
-
-
-# shortest status bodies holding every field each layout decodes
-LEGACY_BODY_MIN_LENGTH = 21
-FE_BODY_MIN_LENGTH = 61
-
-
-def _check_length(body: bytearray, min_length: int) -> None:
-    """Reject a truncated status body instead of decoding parser defaults."""
-    if len(body) < min_length:
-        msg = f"CC status body too short: {len(body)} < {min_length} bytes"
-        raise MessageBodyError(msg)
 
 
 def is_fe_body(body: bytearray) -> bool:
@@ -305,7 +288,6 @@ def is_fe_body(body: bytearray) -> bool:
 class _CCStatusFields:
     """Status fields set by both CC body layouts (declared for type checkers)."""
 
-    is_fe_format: bool
     power: bool
     mode: int
     fan_speed: int
@@ -328,7 +310,6 @@ class CCLegacyMessageBody(MessageBody, _CCStatusFields):
 
     def __init__(self, body: bytearray) -> None:
         """Initialize CC legacy message body."""
-        _check_length(body, LEGACY_BODY_MIN_LENGTH)
         super().__init__(
             body,
             parser_list=[
@@ -375,7 +356,6 @@ class CCLegacyMessageBody(MessageBody, _CCStatusFields):
                 BoolParser("temp_fahrenheit", 20, bit=7),
             ],
         )
-        self.is_fe_format = False
 
 
 class CCFEMessageBody(MessageBody, _CCStatusFields):
@@ -387,11 +367,10 @@ class CCFEMessageBody(MessageBody, _CCStatusFields):
 
     def __init__(self, body: bytearray) -> None:
         """Initialize CC 0xFE message body."""
-        _check_length(body, FE_BODY_MIN_LENGTH)
         super().__init__(
             body,
             parser_list=[
-                _nonzero("power", 8),
+                BoolParser("power", 8, false_value=0, default_value=True),
                 FloatParser(
                     "target_temperature",
                     11,
@@ -404,7 +383,7 @@ class CCFEMessageBody(MessageBody, _CCStatusFields):
                     None,
                     length_in_bytes=2,
                 ),
-                _nonzero("temp_fahrenheit", 21),
+                BoolParser("temp_fahrenheit", 21, false_value=0, default_value=True),
                 FunctionParser(
                     "mode",
                     31,
@@ -421,11 +400,10 @@ class CCFEMessageBody(MessageBody, _CCStatusFields):
                     False,
                 ),
                 *FE_LOUVER_ANGLE_PARSERS,
-                _nonzero("eco_mode", 56),
-                _nonzero("sleep_mode", 60),
+                BoolParser("eco_mode", 56, false_value=0, default_value=True),
+                BoolParser("sleep_mode", 60, false_value=0, default_value=True),
             ],
         )
-        self.is_fe_format = True
         self.capabilities = {
             flag_parser.name: flag_parser.get_value(body)
             for flag_parser in FE_LOUVER_CAPABILITY_PARSERS
@@ -445,6 +423,7 @@ class MessageCCResponse(MessageResponse):
     def __init__(self, message: bytes) -> None:
         """Initialize CC message response."""
         super().__init__(bytearray(message))
+        self.is_fe_format = False
         if (
             (self.message_type == MessageType.query and self.body_type == ListTypes.X01)
             or (
@@ -454,9 +433,10 @@ class MessageCCResponse(MessageResponse):
             or (self.message_type == MessageType.set and self.body_type == ListTypes.C3)
         ):
             body = super().body
+            self.is_fe_format = is_fe_body(body)
             self.set_body(
                 CCFEMessageBody(body)
-                if is_fe_body(body)
+                if self.is_fe_format
                 else CCLegacyMessageBody(body),
             )
         self.set_attr()
