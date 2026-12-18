@@ -455,7 +455,7 @@ class TestMessageC3Response:
     def test_message_unitpara_response(self) -> None:
         """Test message unit parameters response."""
         self.header[-1] = MessageType.query
-        body = bytearray(88)  # body type + 86 data bytes + CRC
+        body = bytearray(92)  # body type + 90 data bytes + CRC
         body[0] = ListTypes.X10
         body[1] = 50  # comp_run_freq
         body[2] = 2  # unit_mode_run
@@ -468,9 +468,20 @@ class TestMessageC3Response:
         body[19] = 44  # odu_voltage low byte
         body[22] = 5  # odu_model
         body[43] = 2  # pressure_high high byte
+        body[58] = 1  # current_unit_capacity high byte
+        body[59] = 44  # current_unit_capacity low byte
+        body[64] = 55  # room_rel_hum
+        body[65] = 75  # pwm_pump_out
         body[70] = 10  # total_electricity0 low byte
+        body[74] = 250  # total_thermal0 low byte
+        body[78] = 150  # heat_elec_total_consum0 low byte
+        body[82] = 200  # heat_elec_total_capacity0 low byte
         body[83] = 1  # instant_power0 high byte
         body[84] = 244  # instant_power0 low byte
+        body[85] = 0  # instant_renew_power0 high byte
+        body[86] = 120  # instant_renew_power0 low byte
+        body[89] = 1  # total_renew_power0 byte 2
+        body[90] = 44  # total_renew_power0 low byte
         response = MessageC3Response(bytes(self.header + body))
         assert response.body_type == ListTypes.X10
         assert hasattr(response, "comp_run_freq")
@@ -493,7 +504,23 @@ class TestMessageC3Response:
         assert response.odu_model == 5
         assert hasattr(response, "pressure_high")
         assert response.pressure_high == 512
+        assert hasattr(response, "current_unit_capacity")
+        assert response.current_unit_capacity == 3000
+        assert hasattr(response, "room_rel_hum")
+        assert response.room_rel_hum == 55
+        assert hasattr(response, "pwm_pump_out")
+        assert response.pwm_pump_out == 75
         assert hasattr(response, "total_electricity0")
-        assert response.total_electricity0 == 10
+        assert response.total_electricity0 == 0.1
+        assert hasattr(response, "total_thermal0")
+        assert response.total_thermal0 == 2.5
+        assert hasattr(response, "heat_elec_total_consum0")
+        assert response.heat_elec_total_consum0 == 1.5
+        assert hasattr(response, "heat_elec_total_capacity0")
+        assert response.heat_elec_total_capacity0 == 2.0
         assert hasattr(response, "instant_power0")
-        assert response.instant_power0 == 500
+        assert response.instant_power0 == 5000
+        assert hasattr(response, "instant_renew_power0")
+        assert response.instant_renew_power0 == 1200
+        assert hasattr(response, "total_renew_power0")
+        assert response.total_renew_power0 == 3.0
