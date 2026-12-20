@@ -109,34 +109,16 @@ class MessageSet(MessageFDBase):
 
     @property
     def _body(self) -> bytearray:
-        power = 0x01 if self.power else 0x00
-        prompt_tone = 0x40 if self.prompt_tone else 0x00
-        disinfect = 0 if self.disinfect is None else (1 if self.disinfect else 2)
-        return bytearray(
-            [
-                power | prompt_tone | 0x02,
-                0x00,
-                self.fan_speed,
-                0x00,
-                0x00,
-                0x00,
-                self.target_humidity,
-                0x00,
-                self.screen_display,
-                self.mode,
-                0x00,
-                0x00,
-                0x00,
-                0x00,
-                disinfect,
-                0x00,
-                0x00,
-                0x00,
-                0x00,
-                0x00,
-                0x00,
-            ],
-        )
+        # Byte layout from lua/fd/T_0000_FD_202Z3119 (0x48 body bytes 1-24).
+        body = bytearray(24)
+        body[0] = (0x01 if self.power else 0x00) | 0x42
+        body[2] = self.fan_speed
+        body[6] = self.target_humidity
+        body[8] = self.screen_display
+        body[9] = 0x40 if self.prompt_tone else 0x00
+        body[10] = self.mode
+        body[14] = 0 if self.disinfect is None else (1 if self.disinfect else 2)
+        return body
 
 
 class FDC8MessageBody(MessageBody):
@@ -151,7 +133,8 @@ class FDC8MessageBody(MessageBody):
         self.current_humidity = body[16]
         self.current_temperature = (body[17] - 50) / 2
         self.tank = body[10]
-        self.mode = (body[8] & 0x70) >> 4
+        self.mode = body[13]
+        self.prompt_tone = (body[19] & 0x80) > 0
         self.screen_display = body[9] & 0x07
         if len(body) > DISINFECT_C8_BODY_LENGTH:
             disinfect = body[34] & 0x03

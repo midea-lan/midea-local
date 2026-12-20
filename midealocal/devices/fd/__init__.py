@@ -92,10 +92,12 @@ class MideaFDDevice(MideaDevice):
                 DeviceAttributes.disinfect,
             ]
         )
-        if self.subtype > MAX_SUBTYPE_OLD_SPEEDS:
-            self._speeds = MideaFDDevice._speeds_new
-        else:
-            self._speeds = MideaFDDevice._speeds_old
+        # Unknown subtype (0) uses the new speeds, as in lua/fd/T_0000_FD_202Z3119.
+        self._speeds = (
+            MideaFDDevice._speeds_old
+            if 0 < self.subtype <= MAX_SUBTYPE_OLD_SPEEDS
+            else MideaFDDevice._speeds_new
+        )
 
     @property
     def modes(self) -> list[str]:
@@ -173,31 +175,26 @@ class MideaFDDevice(MideaDevice):
     @override
     def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea FD device set attribute."""
-        if attr == DeviceAttributes.prompt_tone:
-            self._attributes[DeviceAttributes.prompt_tone] = value
-            self.update_all({DeviceAttributes.prompt_tone.value: value})
+        message = self.make_message_set()
+        if attr == DeviceAttributes.mode:
+            if value in MideaFDDevice._modes:
+                message.mode = MideaFDDevice._modes.index(str(value)) + 1
+        elif attr == DeviceAttributes.fan_speed:
+            if value in self._speeds.values():
+                message.fan_speed = list(self._speeds.keys())[
+                    list(self._speeds.values()).index(str(value))
+                ]
+        elif attr == DeviceAttributes.screen_display:
+            if value in MideaFDDevice._screen_displays.values():
+                message.screen_display = list(
+                    MideaFDDevice._screen_displays.keys(),
+                )[list(MideaFDDevice._screen_displays.values()).index(str(value))]
+            elif not value:
+                message.screen_display = 7
         else:
-            message = self.make_message_set()
-            if attr == DeviceAttributes.mode:
-                if value in MideaFDDevice._modes:
-                    message.mode = MideaFDDevice._modes.index(str(value)) + 1
-            elif attr == DeviceAttributes.fan_speed:
-                if value in self._speeds.values():
-                    message.fan_speed = list(self._speeds.keys())[
-                        list(self._speeds.values()).index(str(value))
-                    ]
-            elif attr == DeviceAttributes.screen_display:
-                if value in MideaFDDevice._screen_displays.values():
-                    message.screen_display = list(
-                        MideaFDDevice._screen_displays.keys(),
-                    )[list(MideaFDDevice._screen_displays.values()).index(str(value))]
-                elif not value:
-                    message.screen_display = 7
-            else:
-                setattr(message, str(attr), value)
-            self.build_send(message)
-            return True
-        return False
+            setattr(message, str(attr), value)
+        self.build_send(message)
+        return True
 
 
 class MideaAppliance(MideaFDDevice):
