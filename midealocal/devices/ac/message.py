@@ -15,6 +15,7 @@ from midealocal.message import (
     IntParser,
     ListTypes,
     MessageBody,
+    MessageHeaderAA,
     MessageRequest,
     MessageResponse,
     MessageType,
@@ -25,6 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 
 A1_MIN_BODY_LENGTH = 18
 
+AA_MESSAGE_TYPE_INDEX = 9
 BB_AC_MODES = [0, 3, 1, 2, 4, 5]
 BB_MIN_BODY_LENGTH = 21
 BB_FRESH_AIR_SWITCH_INDEX = 45
@@ -42,6 +44,7 @@ BB_OUTDOOR_TEMPERATURE_HIGH_INDEX = 6
 BX_FILTER_STATUS_LENGTH = 5
 CONFORT_MODE_MIN_LENGTH = 16
 CONFORT_MODE_MIN_LENGTH2 = 23
+C0_TRAILER_LENGTH = 2
 SMART_DRY_MIN_LENGTH = 20
 SWING_LR_MIN_LENGTH = 21
 FRESH_AIR_C0_MIN_LENGTH = 29
@@ -82,6 +85,22 @@ XC1_GROUP_SEVEN_MIN_LENGTH = 12
 TEMP_INDOOR_OFFSET = 30
 TEMP_OUTDOOR_OFFSET = 50
 TEMP_DIVISOR = 2
+# C0 body byte 13 (bits 0-4) carries the integer part of the target temperature and
+# is read whenever it is not 0 (byte 2 only holds 16-31): raw 1..25 means raw + 12, a
+# larger raw means raw - 19 and 0 means "not set", so byte 2 is kept.
+# Lua: lua/ac/T_0000_AC_00000Q11_2024013001.lua, lines 2017-2023.
+C0_TARGET_TEMPERATURE_LOW_OFFSET = 12
+C0_TARGET_TEMPERATURE_LOW_MAX_RAW = 25
+C0_TARGET_TEMPERATURE_HIGH_OFFSET = 19
+# Follow Me temperature report, as sent by the IR remote: no Lua reference, frame
+# from mill1000/midea-msmart#298, verified on 00000Q13 and 00000Q1F. A report turns
+# follow me on by itself; the unit only takes it while on, and goes back to its own
+# sensor ~7 min after the last report.
+FOLLOW_ME_FLAGS = 0x23
+FOLLOW_ME_TEMPERATURE_REPORT = 0x01
+FOLLOW_ME_BODY_LENGTH = 10
+FOLLOW_ME_MIN_TEMPERATURE = 0
+FOLLOW_ME_MAX_TEMPERATURE = 37
 # Indoor fan speed is reported in units of 8 RPM.
 XC1_FAN_SPEED_FACTOR = 8
 # Bit 4 of group 2 byte 8 indicates the condensate water pump is running.
@@ -156,6 +175,8 @@ class DeviceAttributes(StrEnum):
     swing_vertical = "swing_vertical"
     swing_horizontal = "swing_horizontal"
     boost_mode = "boost_mode"
+    follow_me = "follow_me"
+    follow_me_temperature = "follow_me_temperature"
     power_saving = "power_saving"
     smart_eye = "smart_eye"
     dry = "dry"
@@ -353,6 +374,8 @@ class MessageACBase(MessageRequest):
     """AC message base."""
 
     _message_serial = 0
+    # body type of the reply, None when it is not known
+    _response_body_type: ListTypes | None = None
 
     def __init__(
         self,
@@ -382,6 +405,17 @@ class MessageACBase(MessageRequest):
         body = bytearray([self.body_type]) + self._body + bytearray([self._message_id])
         body.append(calculate(body))
         return body
+
+    def is_response(self, frame: bytes) -> bool:
+        """Return whether a decrypted frame is the reply to this request."""
+        if self._response_body_type is None:
+            return True
+        return (
+            len(frame) > MessageHeaderAA.HEADER_LENGTH
+            and frame[0] == ListTypes.AA
+            and frame[AA_MESSAGE_TYPE_INDEX] == self.message_type
+            and frame[MessageHeaderAA.HEADER_LENGTH] == self._response_body_type
+        )
 
 
 class MessageA0Query(MessageACBase):
@@ -423,6 +457,8 @@ class MessageA0LongQuery(MessageACBase):
 class MessageQuery(MessageACBase):
     """AC message query(queryType == nil)."""
 
+    _response_body_type = ListTypes.C0
+
     def __init__(self, protocol_version: int) -> None:
         """Initialize AC message query."""
         super().__init__(
@@ -442,6 +478,8 @@ class MessageQuery(MessageACBase):
 
 class MessageCapabilitiesQuery(MessageACBase):
     """AC message capabilities query(queryType == "all_first_frame")."""
+
+    _response_body_type = ListTypes.B5
 
     def __init__(
         self,
@@ -481,6 +519,7 @@ class MessageGroupDataQuery(MessageACBase):
     """AC message group data query(queryType == "group_data_<group>")."""
 
     _group = 0
+    _response_body_type = ListTypes.C1
 
     def __init__(self, protocol_version: int) -> None:
         """Initialize AC message group data query."""
@@ -502,6 +541,16 @@ class MessageGroupDataQuery(MessageACBase):
         body = bytearray([self.body_type]) + self._body
         body.append(calculate(body))
         return body
+
+    def is_response(self, frame: bytes) -> bool:
+        """Return whether a decrypted frame is the reply for this group."""
+        # some devices clear the 0x40 bit of the group byte in the reply
+        group_index = MessageHeaderAA.HEADER_LENGTH + 3
+        return (
+            super().is_response(frame)
+            and len(frame) > group_index
+            and frame[group_index] & 0x0F == self._group
+        )
 
 
 class MessageGroupZeroQuery(MessageGroupDataQuery):
@@ -586,8 +635,37 @@ class MessageToggleDisplay(MessageACBase):
         )
 
 
+class MessageFollowMeTemperature(MessageACBase):
+    """AC message follow me temperature."""
+
+    _response_body_type = ListTypes.C0
+
+    def __init__(self, protocol_version: int, temperature: float) -> None:
+        """Initialize AC message follow me temperature."""
+        super().__init__(
+            protocol_version=protocol_version,
+            message_type=MessageType.query,
+            body_type=ListTypes.X41,
+        )
+        self.temperature = temperature
+        self.prompt_tone = False
+
+    @property
+    def _body(self) -> bytearray:
+        prompt_tone = 0x40 if self.prompt_tone else 0
+        body = bytearray(FOLLOW_ME_BODY_LENGTH)
+        body[0] = FOLLOW_ME_FLAGS | prompt_tone
+        body[2] = 0xFF
+        body[3] = FOLLOW_ME_TEMPERATURE_REPORT
+        # Byte 5, temperature in 0.5 °C steps, offset 50
+        body[4] = round(self.temperature * TEMP_DIVISOR) + TEMP_OUTDOOR_OFFSET
+        return body
+
+
 class MessageNewProtocolQuery(MessageACBase):
     """AC message new protocol query."""
+
+    _response_body_type = ListTypes.B1
 
     # error_code_query is deliberately not queried by default: on some B1
     # devices, including it makes both this query and CapabilitiesQuery get
@@ -746,6 +824,7 @@ class MessageSubProtocolSet(MessageSubProtocol):
         )
         self.power = False
         self.mode = 0
+        self.follow_me = False
         self.target_temperature = 20.0
         self.fan_speed = 102
         self.boost_mode = False
@@ -764,6 +843,7 @@ class MessageSubProtocolSet(MessageSubProtocol):
         boost_mode = 0x20 if self.boost_mode else 0
         aux_heating = 0x40 if self.aux_heating else 0x80
         sleep_mode = 0x80 if self.sleep_mode else 0
+        follow_me = 0x40 if self.follow_me else 0
         try:
             mode = 0 if self.mode == 0 else BB_AC_MODES[self.mode] - 1
         except IndexError:
@@ -781,7 +861,7 @@ class MessageSubProtocolSet(MessageSubProtocol):
                 aux_heating,
                 sleep_mode,
                 0x00,
-                0x00,
+                follow_me,
                 mode,
                 target_temperature,
                 fan_speed,
@@ -903,6 +983,7 @@ class MessageGeneralSet(MessageACBase):
         self.swing_vertical = False
         self.swing_horizontal = False
         self.boost_mode = False
+        self.follow_me = False
         self.power_saving = False
         self.smart_eye = False
         self.dry = False
@@ -936,6 +1017,7 @@ class MessageGeneralSet(MessageACBase):
         )
         # Byte 8, turbo, power saving
         boost_mode = 0x20 if self.boost_mode else 0
+        follow_me = 0x80 if self.follow_me else 0
         power_saving = POWER_SAVING_VALUE if self.power_saving else 0
         # Byte 9 aux_heating eco_mode
         smart_eye = 0x01 if self.smart_eye else 0
@@ -965,7 +1047,7 @@ class MessageGeneralSet(MessageACBase):
                 0x00,
                 0x00,
                 swing_mode,
-                boost_mode | power_saving,
+                boost_mode | power_saving | follow_me,
                 smart_eye | dry | aux_heating | eco_mode | anion,
                 temp_fahrenheit | sleep_mode | boost_mode_1 | common_filter_reset,
                 0x00,
@@ -1219,7 +1301,6 @@ class XA0MessageBody(MessageBody):
                     byte_mask=0x08,
                     transform_func=lambda value: value >> 3,
                 ),
-                BoolParser(DeviceAttributes.full_dust, 13, bit=5),
                 BoolParser(DeviceAttributes.frost_protect, 21, bit=7),
                 IntParser("swing_lr_value", 9, byte_mask=0x40),
                 BoolParser(DeviceAttributes.comfort_mode, 14, bit=0),
@@ -1569,6 +1650,8 @@ class XC0MessageBody(XMessageBody):
         self.indoor_temperature_decimal = 0
         self.outdoor_temperature_int = 0
         self.outdoor_temperature_decimal = 0
+        self.target_temperature = 0.0
+        self.target_temperature_low = 0
         super().__init__(
             body,
             [
@@ -1587,6 +1670,7 @@ class XC0MessageBody(XMessageBody):
                         (int(x) & 0x0F) + 16.0 + (0.5 if int(x) & 0x10 > 0 else 0.0)
                     ),
                 ),
+                IntParser("target_temperature_low", byte=13, byte_mask=0x1F),
                 IntParser(
                     DeviceAttributes.fan_speed,
                     byte=3,
@@ -1615,6 +1699,12 @@ class XC0MessageBody(XMessageBody):
                     byte=8,
                     bit=3,
                 ),
+                BoolParser(
+                    DeviceAttributes.follow_me,
+                    byte=8,
+                    byte_mask=0x80,
+                    true_value=0x80,
+                ),
                 IntParser("comfort_sleep", byte=8, byte_mask=0x03),
                 BoolParser("comfort_sleep_switch", byte=9, bit=2),
                 FloatParser(
@@ -1623,6 +1713,7 @@ class XC0MessageBody(XMessageBody):
                     byte_mask=0x0F,
                     transform_func=lambda x: x * 0.5 - 3.5,
                 ),
+                IntParser(DeviceAttributes.error_code, byte=16),
                 BoolParser(
                     DeviceAttributes.smart_eye,
                     byte=8,
@@ -1695,7 +1786,12 @@ class XC0MessageBody(XMessageBody):
                     byte_mask=0x80,
                     true_value=0x80,
                 ),
-                BoolParser(DeviceAttributes.comfort_mode, byte=22, byte_mask=0x01),
+                BoolParser(
+                    DeviceAttributes.comfort_mode,
+                    byte=22,
+                    byte_mask=0x01,
+                    trailer_length=C0_TRAILER_LENGTH,
+                ),
                 BoolParser("smart_dry", byte=19, byte_mask=0x7F),
                 BoolParser("swing_lr_switch", byte=19, byte_mask=0x80, true_value=0x80),
                 BoolParser("swing_lr_value", byte=20, byte_mask=0x80, true_value=0x80),
@@ -1717,6 +1813,13 @@ class XC0MessageBody(XMessageBody):
             self.outdoor_temperature_int,
             self.outdoor_temperature_decimal,
         )
+        # Byte 13 carries the integer part of the setpoint and is used whenever it is
+        # not 0, as in the Lua (no half degree there); otherwise byte 2 is kept.
+        raw = self.target_temperature_low
+        if 0 < raw <= C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
+            self.target_temperature = float(raw + C0_TARGET_TEMPERATURE_LOW_OFFSET)
+        elif raw > C0_TARGET_TEMPERATURE_LOW_MAX_RAW:
+            self.target_temperature = float(raw - C0_TARGET_TEMPERATURE_HIGH_OFFSET)
 
 
 class XC140MessageBody(MessageBody):
@@ -2025,10 +2128,8 @@ class XC1MessageBody(MessageBody):
             subprotocol_body = XC145MessageBody(body[4:])
 
         if subprotocol_body is not None:
-            for key in vars(subprotocol_body):
-                if key != "data":
-                    value = getattr(subprotocol_body, key, None)
-                    setattr(self, key, value)
+            for key, value in vars(subprotocol_body).items():
+                setattr(self, key, value)
 
 
 class XBB11MessageBody(MessageBody):
@@ -2067,6 +2168,9 @@ class XBB11MessageBody(MessageBody):
                     byte=2,
                     byte_mask=0x80,
                     true_value=0x80,
+                ),
+                BoolParser(
+                    DeviceAttributes.follow_me, byte=4, byte_mask=0x40, true_value=0x40
                 ),
                 IntParser(
                     DeviceAttributes.mode,
@@ -2164,7 +2268,7 @@ class XBBMessageBody(MessageBody):
         data = body[6:]
         subprotocol_body: MessageBody | None = None
 
-        if self.subprotocol_type in (ListTypes.X11, ListTypes.X20):
+        if self.subprotocol_type in (ListTypes.X11, ListTypes.X20, ListTypes.F1):
             subprotocol_body = XBB11MessageBody(data)
         elif self.subprotocol_type == ListTypes.X10:
             subprotocol_body = XBB10MessageBody(data, _parse_temp)
@@ -2176,10 +2280,8 @@ class XBBMessageBody(MessageBody):
             pass
 
         if subprotocol_body is not None:
-            for key in vars(subprotocol_body):
-                if key != "data":
-                    value = getattr(subprotocol_body, key, None)
-                    setattr(self, key, value)
+            for key, value in vars(subprotocol_body).items():
+                setattr(self, key, value)
 
 
 class MessageACResponse(MessageResponse):

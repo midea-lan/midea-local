@@ -13,26 +13,26 @@ repos:
       - id: check-yaml
       - id: detect-private-key
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.7 # renovate: customPinnedDependency=uv,datasource=pypi
+    rev: 0.14.0 # renovate: customPinnedDependency=uv,datasource=pypi
     hooks:
       - id: uv-lock
         args: ["--check"]
   - repo: https://github.com/JohnnyMorganz/StyLua
-    rev: v2.6.0
+    rev: v2.7.0
     hooks:
       - id: stylua
         name: check LUA formatting
         files: '\.lua$'
         types: [file]
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.3
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args:
           - --fix
       - id: ruff-format
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.19.3
+    rev: v4.20.5
     hooks:
       - id: commitizen
         stages: [commit-msg]
@@ -42,7 +42,7 @@ repos:
       - id: commitlint
         stages: [commit-msg]
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.9.10
+    rev: v3.10.3
     hooks:
       - id: prettier
         args: ["--tab-width", "2"]
@@ -57,7 +57,7 @@ repos:
       - id: codespell
         exclude: ^lua/
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+    rev: v2.5.0
     hooks:
       - id: mypy
         args: [--scripts-are-modules]
@@ -69,9 +69,9 @@ repos:
           - colorlog==6.12.0
           - defusedxml==0.7.1
           - ifaddr==0.2.0
-          - platformdirs==4.14.3
-          - pycryptodome==4.2.0
+          - platformdirs==4.16.0
+          - pycryptodome==4.8.0
           - pytest==9.2.0
-          - types-aiofiles==25.1.0.20260518
+          - types-aiofiles==25.1.0.20261220
           - types-defusedxml==0.7.0.20260504
           - typing-extensions==4.16.0

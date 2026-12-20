@@ -11,6 +11,7 @@ from midealocal.devices.ac.message import (
     MessageACBase,
     MessageACResponse,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGeneralSet,
     MessageGroupDataQuery,
     MessageGroupOneQuery,
@@ -195,6 +196,100 @@ class TestMessageGroupDataQuery:
         assert msg.body[:-1] == expected_body
 
 
+def _ac_frame(message_type: MessageType, body: list[int]) -> bytes:
+    """Build a decrypted AC frame: AA header followed by the body."""
+    header = [0xAA, 10 + len(body), 0xAC, 0, 0, 0, 0, 0, 3, message_type]
+    return bytes(header + body)
+
+
+@pytest.mark.parametrize(
+    ("query", "frame", "expected"),
+    [
+        pytest.param(
+            MessageQuery(0),
+            _ac_frame(MessageType.query, [0xC0, 0x01]),
+            True,
+            id="query_c0",
+        ),
+        pytest.param(
+            MessageQuery(0),
+            _ac_frame(MessageType.notify2, [0xA0, 0x01]),
+            False,
+            id="query_unsolicited_a0",
+        ),
+        pytest.param(
+            MessageQuery(0),
+            _ac_frame(MessageType.query, [0xC1, 0x21, 0x01, 0x41]),
+            False,
+            id="query_late_group_reply",
+        ),
+        pytest.param(
+            MessageCapabilitiesQuery(0),
+            _ac_frame(MessageType.query, [0xB5, 0x01]),
+            True,
+            id="capabilities_b5",
+        ),
+        pytest.param(
+            MessageCapabilitiesQuery(0),
+            _ac_frame(MessageType.notify2, [0xB5, 0x01]),
+            False,
+            id="capabilities_notify_b5",
+        ),
+        pytest.param(
+            MessageNewProtocolSelfCleanQuery(0),
+            _ac_frame(MessageType.query, [0xB1, 0x01]),
+            True,
+            id="new_protocol_b1",
+        ),
+        pytest.param(
+            MessageGroupOneQuery(0),
+            _ac_frame(MessageType.query, [0xC1, 0x21, 0x01, 0x41]),
+            True,
+            id="group_one",
+        ),
+        pytest.param(
+            MessageGroupThreeQuery(0),
+            _ac_frame(MessageType.query, [0xC1, 0x21, 0x01, 0x03]),
+            True,
+            id="group_three_without_0x40",
+        ),
+        pytest.param(
+            MessageGroupOneQuery(0),
+            _ac_frame(MessageType.query, [0xC1, 0x21, 0x01, 0x40]),
+            False,
+            id="group_one_other_group",
+        ),
+        pytest.param(
+            MessageGroupOneQuery(0),
+            _ac_frame(MessageType.query, [0xC1, 0x21]),
+            False,
+            id="group_one_short",
+        ),
+        pytest.param(
+            MessageGroupOneQuery(0),
+            _ac_frame(MessageType.query, []),
+            False,
+            id="no_body",
+        ),
+        pytest.param(
+            MessageGroupOneQuery(0),
+            bytes([0x55]) + _ac_frame(MessageType.query, [0xC1, 0x21, 0x01, 0x41])[1:],
+            False,
+            id="not_aa_header",
+        ),
+        pytest.param(
+            MessageSubProtocolQuery10(0),
+            _ac_frame(MessageType.notify2, [0xA0]),
+            True,
+            id="reply_not_known",
+        ),
+    ],
+)
+def test_is_response(query: MessageACBase, frame: bytes, expected: bool) -> None:
+    """Test that a query only accepts its own reply."""
+    assert query.is_response(frame) is expected
+
+
 class TestMessageGroupZeroQuery:
     """Test Message Group Zero Query."""
 
@@ -213,6 +308,33 @@ class TestMessageHumidityQuery:
         msg = MessageHumidityQuery(protocol_version=ProtocolVersion.V1)
         expected_body = bytearray([0x41, 0x21, 0x01, 0x45, 0x00, 0x01])
         assert msg.body[:-1] == expected_body
+
+
+class TestMessageFollowMeTemperature:
+    """Test Message Follow Me Temperature."""
+
+    def test_follow_me_temperature_body(self) -> None:
+        """Test follow me temperature body."""
+        msg = MessageFollowMeTemperature(ProtocolVersion.V1, 23.5)
+        assert msg.message_type == MessageType.query
+        assert msg.body[:-2] == bytearray(
+            [0x41, 0x23, 0x00, 0xFF, 0x01, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00],
+        )
+        msg.prompt_tone = True
+        assert msg.body[1] == 0x23 | 0x40
+
+    @pytest.mark.parametrize(
+        ("temperature", "encoded"),
+        [(0, 50), (20.9, 92), (21.2, 92), (21.3, 93), (37, 124)],
+    )
+    def test_follow_me_temperature_rounding(
+        self,
+        temperature: float,
+        encoded: int,
+    ) -> None:
+        """Test follow me temperature rounding."""
+        msg = MessageFollowMeTemperature(ProtocolVersion.V1, temperature)
+        assert msg.body[5] == encoded
 
 
 class TestMessageToggleDisplay:
@@ -620,6 +742,7 @@ class TestMessageSubProtocolSet:
         msg.fan_speed = 90
         msg.boost_mode = True
         msg.aux_heating = True
+        msg.follow_me = True
         msg.dry = True
         msg.eco_mode = True
         msg.sleep_mode = True
@@ -629,6 +752,7 @@ class TestMessageSubProtocolSet:
         expected_body[6] = 0x02 | 0x20 | 0x01 | 0x10
         expected_body[7] = 0x40
         expected_body[8] = 0x80
+        expected_body[10] = 0x40
         expected_body[11] = 0x02
         expected_body[12] = 24 * 2 + 30
         expected_body[13] = 90
@@ -762,7 +886,6 @@ class TestMessageACResponse:
         assert hasattr(response, "eco_mode")
         assert hasattr(response, "sleep_mode")
         assert hasattr(response, "natural_wind")
-        assert hasattr(response, "full_dust")
         assert hasattr(response, "comfort_mode")
 
     def test_message_notify2_a0_fresh_filter(self) -> None:
@@ -1703,6 +1826,7 @@ class TestMessageACResponse:
         body[6] = 0b00110001  # Power, dry, boost_mode
         body[7] = 0b01000000  # aux_heating
         body[8] = 0b10000000  # sleep_mode
+        body[10] = 0b01000000  # follow_me
         body[11] = 2  # Mode index for BB_AC_MODES
         body[12] = 0x3C  # Target temperature: ((60 - 30) / 2) = 15.0
         body[13] = 127  # Fan speed
@@ -1713,6 +1837,8 @@ class TestMessageACResponse:
         assert hasattr(response, "dry")
         assert hasattr(response, "boost_mode")
         assert response.boost_mode is True
+        assert hasattr(response, "follow_me")
+        assert response.follow_me is True
         assert hasattr(response, "aux_heating")
         assert hasattr(response, "sleep_mode")
         assert hasattr(response, "mode")
@@ -1864,6 +1990,24 @@ class TestMessageACResponse:
         response = MessageACResponse(self.header + body)
         assert not hasattr(response, "power")
 
+    def test_message_query_bb_unknown_subprotocol(self) -> None:
+        """Test a BB body with an unknown data type is not parsed further."""
+        self.header[9] = 0x03
+        body = bytearray(100)
+        body[:6] = bytearray([0xBB, 0, 0, 0, 0, 0x99])
+        response = MessageACResponse(self.header + body)
+        assert response.used_subprotocol is True
+        assert not hasattr(response, "power")
+
+    def test_message_query_bb_too_short(self) -> None:
+        """Test a BB body shorter than the minimum is not treated as subprotocol."""
+        self.header[9] = 0x03
+        body = bytearray(10)
+        body[:6] = bytearray([0xBB, 0, 0, 0, 0, 0x11])
+        response = MessageACResponse(self.header + body)
+        assert not hasattr(response, "used_subprotocol")
+        assert not hasattr(response, "power")
+
     def test_message_query_c0_anion(self) -> None:
         """Test anion parsed from C0 body (purifier bit 0x20 in byte 9)."""
         self.header[9] = 0x03
@@ -1893,6 +2037,92 @@ class TestMessageACResponse:
         response = MessageACResponse(self.header + body)
         assert hasattr(response, "pmv")
         assert response.pmv == -3.5
+
+    def test_message_query_c0_error_code(self) -> None:
+        """Test error_code parsed from C0 body byte 16."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[16] = 0x19
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "error_code")
+        assert response.error_code == 0x19
+
+        body[16] = 0x00
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "error_code")
+        assert response.error_code == 0
+
+    def c0_target_temperature(self, body: bytearray) -> float:
+        """Return target_temperature parsed from a C0 response with this body."""
+        response = MessageACResponse(self.header + body)
+        assert hasattr(response, "target_temperature")
+        return float(response.target_temperature)
+
+    def test_captured_c0_target_temperature_below_17(self) -> None:
+        """Test a C0 response captured from model 00000Q11 at a 16.5 setpoint.
+
+        Byte 13 (raw 4) carries only the integer part, so 16.0 is expected.
+        """
+        frame = bytearray.fromhex(
+            "aa28ac00000000000803c00191667f7f003f000000583b040061000000000000"
+            "000400000000f1d26d",
+        )
+
+        response = MessageACResponse(frame)
+
+        assert hasattr(response, "mode")
+        assert response.mode == 4
+        assert hasattr(response, "target_temperature")
+        # (4 & 0x1F) + 12; the byte 2 0.5 flag (0x91) is not used with byte 13
+        assert response.target_temperature == 16.0
+
+    def test_message_query_c0_target_temperature_low(self) -> None:
+        """Test C0 target temperature below 17 degrees is read from byte 13."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0x81  # Mode 4, byte 2 reports 17 (wrong), no 0.5 increment
+        body[13] = 0x04  # Target temperature 4 + 12
+        assert self.c0_target_temperature(body) == 16.0
+
+        body[2] = 0x91  # Byte 2 0.5 increment flag is not used with byte 13
+        assert self.c0_target_temperature(body) == 16.0
+
+        body[2] = 0x83  # Byte 2 reports 19
+        body[13] = 0x25  # Full dust bit must not leak into the temperature
+        assert self.c0_target_temperature(body) == 17.0
+
+        body[2] = 0x81
+        body[13] = 25  # Highest raw value using the +12 offset
+        assert self.c0_target_temperature(body) == 37.0
+
+    def test_message_query_c0_target_temperature_high_raw(self) -> None:
+        """Test C0 byte 13 raw values above 25 are read as raw - 19 (Lua)."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0x81  # Mode 4, byte 2 reports 17, no 0.5 increment
+        body[13] = 26
+        assert self.c0_target_temperature(body) == 7.0
+
+        body[13] = 31  # Highest value of the 5 bit field
+        assert self.c0_target_temperature(body) == 12.0
+
+        body[2] = 0x91  # Byte 2 0.5 increment flag is not used with byte 13
+        assert self.c0_target_temperature(body) == 12.0
+
+        body[13] = 0x40 | 26  # Fresh filter timeout bit must not leak
+        assert self.c0_target_temperature(body) == 7.0
+
+    def test_message_query_c0_target_temperature_byte_13_unused(self) -> None:
+        """Test C0 target temperature stays in byte 2 when byte 13 has no value."""
+        self.header[9] = 0x03
+        body = bytearray(24)
+        body[0] = 0xC0
+        body[2] = 0b10011010  # Mode 4, target temperature (10) + 16, 0.5 increment
+        body[13] = 0x20  # Only the full dust bit
+        assert self.c0_target_temperature(body) == 26.5
 
     def test_message_b1_error_code(self) -> None:
         """Test error_code parsed from B1 response."""
@@ -2307,6 +2537,93 @@ class TestMessageNewProtocolSetNewFeatures:
         assert body[5] == expected_byte
 
 
+class TestMessageNewProtocolSetPackedValues:
+    """Test MessageNewProtocolSet packing of switches and fresh air."""
+
+    @pytest.mark.parametrize(
+        ("attribute", "value", "expected_pack"),
+        [
+            pytest.param(
+                "breezeless", True, [0x18, 0x00, 0x01, 0x01], id="breezeless_on"
+            ),
+            pytest.param(
+                "breezeless", False, [0x18, 0x00, 0x01, 0x00], id="breezeless_off"
+            ),
+            pytest.param(
+                "indirect_wind",
+                True,
+                [0x42, 0x00, 0x01, 0x02],
+                id="indirect_wind_on",
+            ),
+            pytest.param(
+                "indirect_wind",
+                False,
+                [0x42, 0x00, 0x01, 0x01],
+                id="indirect_wind_off",
+            ),
+            pytest.param(
+                "prompt_tone", True, [0x1A, 0x00, 0x01, 0x01], id="prompt_tone_on"
+            ),
+            pytest.param(
+                "prompt_tone", False, [0x1A, 0x00, 0x01, 0x00], id="prompt_tone_off"
+            ),
+            pytest.param(
+                "screen_display_alternate",
+                True,
+                [0x17, 0x00, 0x01, 0x64],
+                id="screen_display_alternate_on",
+            ),
+            pytest.param(
+                "screen_display_alternate",
+                False,
+                [0x17, 0x00, 0x01, 0x00],
+                id="screen_display_alternate_off",
+            ),
+            pytest.param(
+                "fresh_air_1",
+                bytes([1, 50]),
+                [0x33, 0x02, 0x0A, 0x02, 50] + [0x00] * 8,
+                id="fresh_air_1_on",
+            ),
+            pytest.param(
+                "fresh_air_1",
+                bytes([0, 50]),
+                [0x33, 0x02, 0x0A, 0x01, 50] + [0x00] * 8,
+                id="fresh_air_1_off",
+            ),
+            pytest.param(
+                "fresh_air_2",
+                bytes([1, 50]),
+                [0x4B, 0x00, 0x03, 0x01, 50, 0xFF],
+                id="fresh_air_2_on",
+            ),
+            pytest.param(
+                "fresh_air_2",
+                bytes([0, 50]),
+                [0x4B, 0x00, 0x03, 0x00, 50, 0xFF],
+                id="fresh_air_2_off",
+            ),
+        ],
+    )
+    def test_value_is_packed(
+        self,
+        attribute: str,
+        value: bool | bytes,
+        expected_pack: list[int],
+    ) -> None:
+        """Test a set value is packed as one new-protocol parameter."""
+        msg = MessageNewProtocolSet(protocol_version=ProtocolVersion.V1)
+        setattr(msg, attribute, value)
+        assert msg.body[:-2] == bytearray([0xB0, 0x01, *expected_pack])
+
+    @pytest.mark.parametrize("attribute", ["fresh_air_1", "fresh_air_2"])
+    def test_fresh_air_with_wrong_length_is_not_packed(self, attribute: str) -> None:
+        """Test fresh air is only packed with both power and fan speed."""
+        msg = MessageNewProtocolSet(protocol_version=ProtocolVersion.V1)
+        setattr(msg, attribute, bytes([1]))
+        assert msg.body[:-2] == bytearray([0xB0, 0x00])
+
+
 class TestMessageGeneralSetAnion:
     """Test MessageGeneralSet anion (purifier) bit."""
 
@@ -2319,3 +2636,42 @@ class TestMessageGeneralSetAnion:
         msg = MessageGeneralSet(protocol_version=ProtocolVersion.V1)
         msg.anion = value
         assert msg._body[8] & 0x20 == expected_bit
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            "c000ab287f7f003c0000006b3d0000000000000000005531",
+            False,
+            id="captured_odd_trailer",
+        ),
+        pytest.param(
+            "c000ab287f7f003c0000006b3d000000000000000000f93d",
+            False,
+            id="captured_odd_trailer_2",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000ca34",
+            False,
+            id="captured_even_trailer",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000010400",
+            True,
+            id="flag_on",
+        ),
+        pytest.param(
+            "c000a9667f7f00300000006a3d000000000000000000000400",
+            False,
+            id="flag_off",
+        ),
+    ],
+)
+def test_c0_comfort_mode_ignores_trailer(body: str, expected: bool) -> None:
+    """Test the trailer byte of short C0 bodies is not read as comfort mode."""
+    data = bytearray.fromhex(body)
+    header = bytearray([0xAA, 10 + len(data), 0xAC, 0, 0, 0, 0, 0, 3, 3])
+    response = MessageACResponse(header + data + bytearray([0x00]))
+
+    assert getattr(response, "comfort_mode") is expected  # noqa: B009

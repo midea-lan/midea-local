@@ -73,6 +73,25 @@ class TestBodyParser:
         value = parser._get_raw_value(self.body)
         assert value == 0x02
 
+    @pytest.mark.parametrize(
+        ("byte", "length_in_bytes", "expected"),
+        [(3, 1, 0x03), (4, 1, 0x00), (2, 2, 0x0203), (3, 2, 0x00)],
+    )
+    def test_get_raw_value_ignores_trailer(
+        self,
+        byte: int,
+        length_in_bytes: int,
+        expected: int,
+    ) -> None:
+        """Test a value overlapping the trailer is treated as missing."""
+        parser = BodyParser[int](
+            "name",
+            byte,
+            length_in_bytes=length_in_bytes,
+            trailer_length=2,
+        )
+        assert parser._get_raw_value(self.body) == expected
+
     def test_get_raw_value_2_bytes(self) -> None:
         """Test get raw value with 2 bytes."""
         parser = BodyParser[int]("name", 2, length_in_bytes=2)
@@ -441,6 +460,11 @@ class TestMessageQueryAppliance:
         assert "'message_type': 'query_appliance'" in result
         assert f"'body': '{bytearray([0x00] * 19).hex()}'" in result
         assert "'body_type': '00'" in result
+
+    def test_is_response_accepts_any_frame(self) -> None:
+        """A request that doesn't know its reply accepts any frame."""
+        message = MessageQueryAppliance(DeviceType.AC)
+        assert message.is_response(b"") is True
 
 
 class TestMessageBit:

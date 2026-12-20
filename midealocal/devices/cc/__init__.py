@@ -17,6 +17,8 @@ from midealocal.const import DeviceType
 from midealocal.device import SKIP_ATTRIBUTE, MideaDeviceInitKwargs, SkipAttribute
 
 from .message import (
+    FE_SWING_AUTO,
+    FE_SWING_DEFAULT_ANGLE,
     INDEX_TO_FE_MODE,
     CCControlId,
     CCFanSpeed3Level,
@@ -50,6 +52,8 @@ class DeviceAttributes(StrEnum):
     aux_heat_status = "aux_heat_status"
     auto_aux_heat_running = "auto_aux_heat_running"
     temp_fahrenheit = "temp_fahrenheit"
+    horizontal_swing_angle = "horizontal_swing_angle"
+    vertical_swing_angle = "vertical_swing_angle"
 
 
 class DeviceHVACMode(MideaHVACMode):
@@ -83,6 +87,12 @@ class MideaCCDevice(MideaClimateDevice):
         DeviceHVACMode.AUTO,
     }
 
+    # capability flag -> attribute that is only reported when the flag is set
+    _capabilities_attr: ClassVar[dict[str, DeviceAttributes]] = {
+        "swing_vertical_angle": DeviceAttributes.vertical_swing_angle,
+        "swing_horizontal_angle": DeviceAttributes.horizontal_swing_angle,
+    }
+
     _device_swing_modes: ClassVar[Sequence[DeviceSwingMode]] = [
         DeviceSwingMode.OFF,
         DeviceSwingMode.ON,
@@ -113,11 +123,35 @@ class MideaCCDevice(MideaClimateDevice):
                 DeviceAttributes.indoor_temperature: None,
                 DeviceAttributes.temperature_precision: 1,
                 DeviceAttributes.temp_fahrenheit: False,
+                DeviceAttributes.horizontal_swing_angle: None,
+                DeviceAttributes.vertical_swing_angle: None,
             },
         )
         self._fan_speeds: type[MideaFanMode] | None = None
         # set once a 0xFE-format response is seen; selects the VRF control path
         self._is_fe_format = False
+        # capability flags decoded from 0xFE status responses
+        self._capabilities: dict[str, bool] = {}
+        # last fixed (non-swinging) vertical louver angle seen, restored when
+        # swing is turned off on a panel that reports louver angles
+        self._fixed_vertical_angle = FE_SWING_DEFAULT_ANGLE
+        self._settable_attributes.extend(
+            [
+                DeviceAttributes.power,
+                DeviceAttributes.mode,
+                DeviceAttributes.target_temperature,
+                DeviceAttributes.fan_speed,
+                DeviceAttributes.sleep_mode,
+                DeviceAttributes.eco_mode,
+                DeviceAttributes.night_light,
+                DeviceAttributes.ventilation,
+                DeviceAttributes.aux_heating,
+                DeviceAttributes.swing,
+                DeviceAttributes.temp_fahrenheit,
+                DeviceAttributes.vertical_swing_angle,
+                DeviceAttributes.horizontal_swing_angle,
+            ]
+        )
 
     @property
     @override
@@ -137,7 +171,7 @@ class MideaCCDevice(MideaClimateDevice):
     @property
     @override
     def swing_modes(self) -> list[MideaSwingMode]:
-        """Midea CC device HVAC modes."""
+        """Midea CC device swing modes."""
         return list(MideaCCDevice._device_swing_modes)
 
     @override
@@ -207,10 +241,13 @@ class MideaCCDevice(MideaClimateDevice):
     @override
     def set_fan_mode(self, fan_mode: MideaFanMode) -> None:
         """Midea CC device set fan mode."""
-        if self._fan_speeds is None or fan_mode not in self._fan_speeds:
+        if self._fan_speeds is None or not isinstance(fan_mode, self._fan_speeds):
             msg = f"[cc] Unsupported fan mode: {fan_mode}"
             raise ValueError(msg)
-        self.set_attribute(attr=DeviceAttributes.fan_speed, value=fan_mode)
+        self.set_attribute(
+            attr=DeviceAttributes.fan_speed,
+            value=fan_mode.name.lower(),
+        )
 
     @property
     @override
@@ -280,7 +317,7 @@ class MideaCCDevice(MideaClimateDevice):
         """Midea CC device process message."""
         message = MessageCCResponse(msg)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
-        if getattr(message, "is_fe_format", False):
+        if message.is_fe_format:
             self._is_fe_format = True
             _LOGGER.debug("[%s] _is_fe_format option True", self.device_id)
 
@@ -329,7 +366,47 @@ class MideaCCDevice(MideaClimateDevice):
             new_status[DeviceAttributes.aux_heating.value] = self._attributes[
                 DeviceAttributes.aux_heating
             ]
+        capabilities = self._update_capabilities(message)
+        for cap, attr in MideaCCDevice._capabilities_attr.items():
+            if not self._capabilities.get(cap, False):
+                # an angle byte means nothing for a louver the panel lacks
+                new_status.pop(attr.value, None)
+                self._attributes[attr] = None
+        self._remember_fixed_vertical_angle(
+            self._attributes[DeviceAttributes.vertical_swing_angle],
+        )
+        new_status.update(capabilities)
         return new_status
+
+    def _remember_fixed_vertical_angle(self, angle: object) -> None:
+        """Keep the last fixed vertical angle, to stop at when swing turns off."""
+        if isinstance(angle, int) and 1 <= angle < FE_SWING_AUTO:
+            self._fixed_vertical_angle = angle
+
+    def _update_capabilities(self, message: MessageCCResponse) -> dict[str, Any]:
+        """Accumulate capability flags decoded from 0xFE status responses.
+
+        Returns a status delta only when a flag changed, so a capability change
+        still reaches update_all() without repeating it on every status.
+        """
+        new_capabilities = dict(getattr(message, "capabilities", {}))
+        if all(
+            self._capabilities.get(key) == value
+            for key, value in new_capabilities.items()
+        ):
+            return {}
+        self._capabilities.update(new_capabilities)
+        return {"capabilities": dict(self._capabilities)}
+
+    @property
+    @override
+    def attributes(self) -> dict[str, Any]:
+        """Attributes, without those for capabilities the device lacks."""
+        ret = super().attributes
+        for cap, attr in MideaCCDevice._capabilities_attr.items():
+            if not self._capabilities.get(cap, False):
+                ret.pop(attr, None)
+        return ret
 
     def make_message_set(self) -> MessageSet:
         """Midea CC device make message set."""
@@ -354,10 +431,25 @@ class MideaCCDevice(MideaClimateDevice):
         return int(target_temperature * 2 + 80) & 0xFF
 
     def _send_fe_control(self, controls: list[tuple[CCControlId, int]]) -> None:
-        """Build and send a 0xFE key-value control frame."""
-        self.build_send(
-            MessageFEControl(self._message_protocol_version, controls),
-        )
+        """Send a 0xFE key-value control frame."""
+        self.build_send(MessageFEControl(self._message_protocol_version, controls))
+
+    def _fe_louver_angle(self, attr: str, value: bool | float | str) -> int:
+        """Validate a louver angle: 1-5 fixed, FE_SWING_AUTO to swing."""
+        cap = {
+            DeviceAttributes.vertical_swing_angle: "swing_vertical_angle",
+            DeviceAttributes.horizontal_swing_angle: "swing_horizontal_angle",
+        }[DeviceAttributes(attr)]
+        if not self._capabilities.get(cap, False):
+            msg = f"[cc] Louver angle not supported: {attr}"
+            raise ValueError(msg)
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = f"[cc] Invalid louver angle: {value!r}"
+            raise TypeError(msg)
+        if not 1 <= value <= FE_SWING_AUTO:
+            msg = f"[cc] Invalid louver angle: {value}"
+            raise ValueError(msg)
+        return value
 
     @override
     def set_target_temperature(
@@ -391,7 +483,7 @@ class MideaCCDevice(MideaClimateDevice):
             message.mode = hvac_mode
         self.build_send(message)
 
-    def _set_attribute_fe(self, attr: str, value: bool | float | str) -> None:
+    def _set_attribute_fe(self, attr: str, value: bool | float | str) -> bool:
         """Set an attribute on a 0xFE VRF panel via key-value control frames."""
         if attr == DeviceAttributes.power:
             self._send_fe_control([(CCControlId.POWER, 1 if value else 0)])
@@ -416,14 +508,34 @@ class MideaCCDevice(MideaClimateDevice):
                 controls.append((CCControlId.ECO, 0))
             self._send_fe_control(controls)
         elif attr == DeviceAttributes.swing:
-            self._send_fe_control([(CCControlId.SWING, 0x06 if value else 0x00)])
-        # other attributes are not supported by the 0xFE control protocol
+            # the vertical louver; a panel that reports louver angles stops
+            # at the last fixed angle, others at 0x00
+            angles = self._capabilities.get("swing_vertical_angle", False)
+            stop = self._fixed_vertical_angle if angles else 0x00
+            angle = FE_SWING_AUTO if value else stop
+            self._send_fe_control([(CCControlId.SWING, angle)])
+            if angles:
+                self._attributes[DeviceAttributes.vertical_swing_angle] = angle
+        elif attr == DeviceAttributes.vertical_swing_angle:
+            # the panel applies one louver change per frame, so each louver
+            # is set on its own
+            angle = self._fe_louver_angle(attr, value)
+            self._send_fe_control([(CCControlId.SWING, angle)])
+            self._attributes[DeviceAttributes.swing] = angle == FE_SWING_AUTO
+            self._remember_fixed_vertical_angle(angle)
+        elif attr == DeviceAttributes.horizontal_swing_angle:
+            angle = self._fe_louver_angle(attr, value)
+            self._send_fe_control([(CCControlId.HORZ_SWING, angle)])
+        else:
+            # other attributes are not supported by the 0xFE control protocol
+            return False
+        return True
 
-    def set_attribute(self, attr: str, value: bool | float | str) -> None:
+    @override
+    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea CC device set attribute."""
         if self._is_fe_format:
-            self._set_attribute_fe(attr, value)
-            return
+            return self._set_attribute_fe(attr, value)
         # if nat a sensor
         if attr not in [
             DeviceAttributes.indoor_temperature,
@@ -431,6 +543,9 @@ class MideaCCDevice(MideaClimateDevice):
             DeviceAttributes.fan_speed_level,
             DeviceAttributes.aux_heat_status,
             DeviceAttributes.auto_aux_heat_running,
+            # louver angles only exist on 0xFE panels
+            DeviceAttributes.vertical_swing_angle,
+            DeviceAttributes.horizontal_swing_angle,
         ]:
             message = self.make_message_set()
             if attr == DeviceAttributes.fan_speed:
@@ -450,6 +565,8 @@ class MideaCCDevice(MideaClimateDevice):
                     else:
                         setattr(message, DeviceAttributes.aux_heat_status, 2)
             self.build_send(message)
+            return True
+        return False
 
 
 class MideaAppliance(MideaCCDevice):

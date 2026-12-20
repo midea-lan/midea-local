@@ -227,6 +227,22 @@ class MideaC3Device(MideaClimateDevice):
             "temperature_step",
             TEMPERATURE_STEP_HALF,
         )
+        self._settable_attributes.extend(
+            [
+                DeviceAttributes.zone1_power,
+                DeviceAttributes.zone2_power,
+                DeviceAttributes.dhw_power,
+                DeviceAttributes.zone1_curve,
+                DeviceAttributes.zone2_curve,
+                DeviceAttributes.tbh,
+                DeviceAttributes.fast_dhw,
+                DeviceAttributes.dhw_target_temp,
+                DeviceAttributes.eco_mode,
+                DeviceAttributes.disinfect,
+                DeviceAttributes.silent_mode,
+                DeviceAttributes.silent_level,
+            ]
+        )
 
     @property
     @override
@@ -616,7 +632,8 @@ class MideaC3Device(MideaClimateDevice):
         message.fast_dhw = self._attributes[DeviceAttributes.fast_dhw]
         return message
 
-    def set_attribute(self, attr: str, value: bool | float | str) -> None:
+    @override
+    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea C3 device set attribute."""
         if self._quintuple_protocol:
             self._set_quintuple_attribute(attr, value)
@@ -642,28 +659,27 @@ class MideaC3Device(MideaClimateDevice):
         elif attr == DeviceAttributes.disinfect:
             message = MessageSetDisinfect(self._message_protocol_version)
             setattr(message, str(attr), value)
-        elif attr in [
-            DeviceAttributes.silent_mode.value,
-            DeviceAttributes.silent_level.value,
-        ]:
+        elif attr == DeviceAttributes.silent_mode.value and isinstance(value, bool):
             message = MessageSetSilent(self._message_protocol_version)
-            if attr == DeviceAttributes.silent_mode.value and isinstance(value, bool):
-                message.silent_mode = bool(value)
-                message.silent_level = (
-                    C3SilentLevel.SILENT
-                    if value
-                    and self._attributes[DeviceAttributes.silent_level]
-                    == C3SilentLevel.OFF.name.lower()
-                    else C3SilentLevel[
-                        self._attributes[DeviceAttributes.silent_level].upper()
-                    ]
-                )
-            elif attr == DeviceAttributes.silent_level.value and isinstance(value, str):
-                normalized_value = value.upper()
-                message.silent_level = C3SilentLevel[normalized_value]
-                message.silent_mode = normalized_value != C3SilentLevel.OFF.name
+            message.silent_mode = value
+            message.silent_level = (
+                C3SilentLevel.SILENT
+                if value
+                and self._attributes[DeviceAttributes.silent_level]
+                == C3SilentLevel.OFF.name.lower()
+                else C3SilentLevel[
+                    self._attributes[DeviceAttributes.silent_level].upper()
+                ]
+            )
+        elif attr == DeviceAttributes.silent_level.value and isinstance(value, str):
+            message = MessageSetSilent(self._message_protocol_version)
+            normalized_value = value.upper()
+            message.silent_level = C3SilentLevel[normalized_value]
+            message.silent_mode = normalized_value != C3SilentLevel.OFF.name
         if message is not None:
             self.build_send(message)
+            return True
+        return False
 
     def _set_mode(self, zone: int, mode: int) -> None:
         """Midea C3 device set mode."""

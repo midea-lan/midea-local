@@ -169,6 +169,22 @@ class TestMideaC3Device:
                 C3SilentLevel.SILENT.name.lower(),
             )
 
+    @pytest.mark.parametrize(
+        ("attr", "value"),
+        [
+            pytest.param("unknown", True, id="unknown_attribute"),
+            pytest.param(
+                DeviceAttributes.silent_mode.value, "on", id="silent_mode_str"
+            ),
+            pytest.param(DeviceAttributes.silent_level.value, 1, id="silent_level_int"),
+        ],
+    )
+    def test_set_attribute_not_sent(self, attr: str, value: bool | float | str) -> None:
+        """Test an unknown attribute or a wrong value type sends nothing."""
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_attribute(attr, value)
+        mock_build_send.assert_not_called()
+
     def test_build_query(self) -> None:
         """Test build query."""
         queries = self.device.build_query()
@@ -177,6 +193,16 @@ class TestMideaC3Device:
         assert isinstance(queries[1], MessageQueryDisinfect)
         assert isinstance(queries[2], MessageQuerySilence)
         assert isinstance(queries[3], MessageQueryECO)
+
+    def test_process_eco_query_reply(self) -> None:
+        """Test a real 0x07 ECO query reply updates eco_mode."""
+        self.device._attributes[DeviceAttributes.eco_mode] = True
+        # reply from a 171H120F, ECO function off
+        result = self.device.process_message(
+            bytes.fromhex("aa10c30000000000000307000800130008"),
+        )
+        assert result == {DeviceAttributes.eco_mode.value: False}
+        assert self.device.attributes[DeviceAttributes.eco_mode] is False
 
     def test_process_message(self) -> None:
         """Test process message."""

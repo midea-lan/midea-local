@@ -101,6 +101,17 @@ class MideaFBDevice(MideaClimateDevice):
                 DeviceAttributes.child_lock: False,
             },
         )
+        self._settable_attributes.extend(
+            [
+                DeviceAttributes.power,
+                DeviceAttributes.mode,
+                DeviceAttributes.heating_level,
+                DeviceAttributes.target_temperature,
+                DeviceAttributes.target_humidity,
+                DeviceAttributes.humidity_mode,
+                DeviceAttributes.child_lock,
+            ]
+        )
 
     @property
     @override
@@ -243,31 +254,30 @@ class MideaFBDevice(MideaClimateDevice):
                     setattr(message, str(attr), value)
         return message
 
-    def set_attribute(self, attr: str, value: bool | float | str) -> None:
+    @override
+    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea FB device set attribute."""
         message = self._build_set_message()
         if attr == DeviceAttributes.mode:
             if value not in MideaFBDevice._modes.values():
                 msg = f"[fb] Unsupported mode: {value}"
                 raise ValueError(msg)
-            if value in MideaFBDevice._modes.values():
-                message.mode = list(MideaFBDevice._modes.keys())[
-                    list(MideaFBDevice._modes.values()).index(MideaPreset(str(value)))
-                ]
+            message.mode = list(MideaFBDevice._modes.keys())[
+                list(MideaFBDevice._modes.values()).index(MideaPreset(str(value)))
+            ]
         elif attr == DeviceAttributes.humidity_mode:
             if value not in MideaFBDevice._humidity_modes.values():
                 msg = f"[fb] Unsupported humidity mode: {value}"
                 raise ValueError(msg)
-
-            if value in MideaFBDevice._humidity_modes.values():
-                message.humidity_mode = list(MideaFBDevice._humidity_modes.keys())[
-                    list(MideaFBDevice._humidity_modes.values()).index(
-                        DeviceHumidityMode(str(value)),
-                    )
-                ]
+            message.humidity_mode = list(MideaFBDevice._humidity_modes.keys())[
+                list(MideaFBDevice._humidity_modes.values()).index(
+                    DeviceHumidityMode(str(value)),
+                )
+            ]
         else:
             setattr(message, str(attr), value)
         self.build_send(message)
+        return True
 
     @override
     def set_target_temperature(

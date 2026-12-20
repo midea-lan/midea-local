@@ -247,6 +247,56 @@ def test_parse_message_short_appliance_query_message_skips_process_message() -> 
     assert device._appliance_query is True
 
 
+@pytest.mark.parametrize(
+    ("is_response", "expected"),
+    [
+        pytest.param(True, MessageResult.SUCCESS, id="reply"),
+        pytest.param(False, MessageResult.UNMATCHED, id="other_frame"),
+    ],
+)
+def test_parse_message_matches_pending_query(
+    is_response: bool,
+    expected: MessageResult,
+) -> None:
+    """A frame only answers the pending query when the query accepts it."""
+    device = MideaDevice(
+        name="Test Device",
+        device_id=1,
+        device_type=DeviceType.AC,
+        ip_address="192.168.1.100",
+        port=6444,
+        token=DEFAULT_KEYS[99]["token"],
+        key=DEFAULT_KEYS[99]["key"],
+        device_protocol=ProtocolVersion.V3,
+        model="test_model",
+        subtype=1,
+        attributes={},
+        mac="1234567890ab",
+    )
+    device._appliance_query = False
+    device._pending_query = MagicMock()
+    device._pending_query.is_response.return_value = is_response
+    encrypted_message = bytearray([0x0] * 72)
+    encrypted_message[4] = 72
+    decrypted = bytearray([0xAA] + [0x00] * 15)
+    with (
+        patch.object(
+            device._security,
+            "decode_8370",
+            return_value=([encrypted_message], b""),
+        ),
+        patch.object(device._security, "aes_decrypt", return_value=decrypted),
+        patch.object(device, "process_message", return_value={"key": 1}),
+        patch.object(device, "_should_run", return_value=True),
+        patch.object(device, "update_all") as update_all_mock,
+    ):
+        assert device.parse_message(bytes([])) == expected
+
+    device._pending_query.is_response.assert_called_once_with(bytes(decrypted))
+    # a frame for another query still updates the device status
+    update_all_mock.assert_called_once_with({"key": 1})
+
+
 # A valid V3 handshake response: header + 32 zero bytes + a 32-byte payload
 # whose exact content is irrelevant to authenticate() beyond its length.
 _AUTH_HANDSHAKE_RESPONSE = bytearray(
@@ -503,6 +553,19 @@ class TestMideaDevice:
                 await task
 
     @pytest.mark.asyncio
+    async def test_connect_v2_skips_authenticate(self) -> None:
+        """Test a V2 device connects without the V3 handshake."""
+        self.device._device_protocol_version = ProtocolVersion.V2
+        reader, writer = make_stream_pair()
+        with patch(
+            "midealocal.device.asyncio.open_connection",
+            AsyncMock(return_value=(reader, writer)),
+        ):
+            assert await self.device.connect() is True
+        writer.write.assert_not_called()
+        await self.device.close_socket()
+
+    @pytest.mark.asyncio
     async def test_connect_v3_does_not_race_authenticate_against_read_loop(
         self,
     ) -> None:
@@ -637,7 +700,7 @@ class TestMideaDevice:
         """Test _wait_for_query_response with no reader task running."""
         self.device._reader_task = None
         with pytest.raises(SocketException):
-            await self.device._wait_for_query_response()
+            await self.device._wait_for_query_response(MagicMock())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -680,7 +743,7 @@ class TestMideaDevice:
         await asyncio.wait({task})
         self.device._reader_task = task
         with pytest.raises(expected) as exc_info:
-            await self.device._wait_for_query_response()
+            await self.device._wait_for_query_response(MagicMock())
         assert type(exc_info.value.__cause__) is expected_cause
 
     @pytest.mark.asyncio
@@ -691,7 +754,7 @@ class TestMideaDevice:
         await asyncio.wait({task})
         self.device._reader_task = task
         with pytest.raises(SocketException):
-            await self.device._wait_for_query_response()
+            await self.device._wait_for_query_response(MagicMock())
 
     @pytest.mark.asyncio
     async def test_wait_for_query_response_times_out(self) -> None:
@@ -702,7 +765,7 @@ class TestMideaDevice:
             patch("midealocal.device.QUERY_TIMEOUT", 0.01),
             pytest.raises(TimeoutError),
         ):
-            await self.device._wait_for_query_response()
+            await self.device._wait_for_query_response(MagicMock())
         assert self.device._response_waiter is None
         idle_task.cancel()
         with contextlib.suppress(BaseException):
@@ -720,7 +783,7 @@ class TestMideaDevice:
             self.device._response_waiter.set_result(MessageResult.SUCCESS)
 
         resolver = asyncio.create_task(_resolve_soon())
-        await self.device._wait_for_query_response()
+        await self.device._wait_for_query_response(MagicMock())
         await resolver
         idle_task.cancel()
         with contextlib.suppress(BaseException):
@@ -835,9 +898,19 @@ class TestMideaDevice:
         with pytest.raises(SocketException):
             waiter.result()
 
+    @pytest.mark.parametrize(
+        "skipped",
+        [
+            pytest.param(MessageResult.PADDING, id="padding"),
+            pytest.param(MessageResult.UNMATCHED, id="unmatched"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_read_loop_padding_then_success_resolves_waiter(self) -> None:
-        """Test _read_loop loops past PADDING results without touching the waiter."""
+    async def test_read_loop_skipped_result_then_success_resolves_waiter(
+        self,
+        skipped: MessageResult,
+    ) -> None:
+        """Test _read_loop loops past results that don't answer the waiter."""
         reader, _writer = make_stream_pair([b"\x00", b"\x00"])
         self.device._reader = reader
         waiter = asyncio.get_running_loop().create_future()
@@ -845,7 +918,7 @@ class TestMideaDevice:
         with patch.object(
             self.device,
             "parse_message",
-            side_effect=[MessageResult.PADDING, MessageResult.SUCCESS],
+            side_effect=[skipped, MessageResult.SUCCESS],
         ):
             task = asyncio.create_task(self.device._read_loop())
             try:
@@ -1096,6 +1169,30 @@ class TestMideaDevice:
         assert build_send.call_count == 2
 
     @pytest.mark.asyncio
+    async def test_refresh_status_retries_after_device_answered(self) -> None:
+        """A late reply after the device answered another query is retried."""
+        self.device._appliance_query = False
+        answered_cmd = MagicMock()
+        late_cmd = MagicMock()
+        with (
+            patch.object(
+                self.device,
+                "build_query",
+                return_value=[answered_cmd, late_cmd],
+            ),
+            patch.object(self.device, "build_send", return_value=None) as build_send,
+            patch.object(
+                self.device,
+                "_wait_for_query_response",
+                new=AsyncMock(side_effect=[None, TimeoutError(), None]),
+            ),
+        ):
+            await self.device.refresh_status(True)
+
+        assert self.device._unsupported_protocol == []
+        assert build_send.call_count == 3
+
+    @pytest.mark.asyncio
     async def test_refresh_status_skips_blacklisted_protocol(self) -> None:
         """A blacklisted command must be skipped without any socket I/O."""
         self.device._appliance_query = False
@@ -1176,7 +1273,7 @@ class TestMideaDevice:
         assert self.device._message_protocol_version == 0
         seen_protocol_version = None
 
-        def _resolve_appliance_reply() -> None:
+        def _resolve_appliance_reply(_cmd: object) -> None:
             # Stands in for parse_message() resolving a successful appliance
             # reply: it resolves the protocol version and disarms the flag.
             self.device._message_protocol_version = 8
@@ -1256,6 +1353,27 @@ class TestMideaDevice:
                 side_effect=[{"power": True}, {}, NotImplementedError()],
             ):
                 assert self.device.parse_message(bytes([])) == MessageResult.SUCCESS
+
+    def test_parse_message_after_appliance_query(self) -> None:
+        """Test status messages go straight to process_message once identified."""
+        self.device._appliance_query = False
+        payload = bytes(range(16))
+        frame = bytearray(40) + self.device._security.aes_encrypt(payload) + bytes(16)
+        frame[4] = 72
+        with (
+            patch.object(
+                self.device._security,
+                "decode_8370",
+                return_value=([bytes(frame)], b""),
+            ),
+            patch.object(
+                self.device,
+                "process_message",
+                return_value={},
+            ) as process_message_mock,
+        ):
+            assert self.device.parse_message(b"") == MessageResult.SUCCESS
+        process_message_mock.assert_called_once_with(payload)
 
     def test_pre_process_message(self) -> None:
         """Test pre process message."""
@@ -1384,6 +1502,13 @@ class TestMideaDevice:
             assert self.device._is_run is True
             assert self.device._task is not None
             await self.device._task
+
+    @pytest.mark.asyncio
+    async def test_open_when_already_running(self) -> None:
+        """Test open does not start a second supervisor."""
+        self.device._is_run = True
+        await self.device.open()
+        assert self.device._task is None
 
     @pytest.mark.asyncio
     async def test_open_logs_unexpected_supervisor_exit(
@@ -1609,6 +1734,15 @@ class TestMideaDevice:
         writer.close.assert_called()
         assert self.device._ip_address == "10.0.0.1"
 
+    @pytest.mark.asyncio
+    async def test_set_same_ip(self) -> None:
+        """Test setting the current IP keeps the connection."""
+        _reader, writer = make_stream_pair()
+        self.device._writer = writer
+        await self.device.set_ip_address("192.168.1.100")
+        writer.close.assert_not_called()
+        assert self.device._writer is writer
+
     def test_set_mac(self) -> None:
         """Test set mac."""
         assert self.device.mac == "1234567890ab"
@@ -1708,6 +1842,13 @@ class TestMideaDevice:
             await self.device._connect_loop()
 
         assert self.device._writer is not None
+
+    @pytest.mark.asyncio
+    async def test_run_returns_when_not_running(self) -> None:
+        """Test _run does nothing once the device is stopped."""
+        with patch.object(self.device, "_connect_loop") as connect_loop_mock:
+            await self.device._run()
+        connect_loop_mock.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_breaks_when_stopped_during_connect_loop(self) -> None:

@@ -1,6 +1,7 @@
 """Midea local AC device."""
 
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from midealocal.base_classes.climate import (
     TEMPERATURE_STEP_WHOLE,
     MideaClimateDevice,
     MideaFanMode,
+    MideaHVACAction,
     MideaHVACMode,
     MideaPreset,
     MideaSwingMode,
@@ -29,12 +31,15 @@ from midealocal.message import ListTypes
 
 from .message import (
     BCD_ENERGY_FORMATS,
+    FOLLOW_ME_MAX_TEMPERATURE,
+    FOLLOW_ME_MIN_TEMPERATURE,
     ACFanSpeed,
     ACSwingMode,
     DeviceAttributes,
     MessageACResponse,
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGeneralSet,
     MessageGroupOneQuery,
     MessageGroupSevenQuery,
@@ -130,6 +135,13 @@ AC_MODEL_CAPABILITIES = {
 # https://github.com/wuwentao/midea_ac_lan/issues/893
 NEW_PROTOCOL_TEMPERATURE_MODELS = frozenset({"22013279"})
 
+# Energy counters decoded from C1 group 0x44.
+ENERGY_COUNTER_ATTRIBUTES = (
+    DeviceAttributes.total_energy_consumption,
+    DeviceAttributes.total_operating_consumption,
+    DeviceAttributes.current_energy_consumption,
+)
+
 STALE_C0_TEMPERATURE_ATTRIBUTES = (
     DeviceAttributes.target_temperature,
     DeviceAttributes.indoor_temperature,
@@ -222,6 +234,14 @@ class MideaACDevice(MideaClimateDevice):
         DeviceHVACMode.FAN_ONLY,
     ]
 
+    # hvac_action while the compressor runs. AUTO is left out: the device
+    # doesn't report whether it is heating or cooling.
+    _running_hvac_actions: ClassVar[Mapping[MideaHVACMode, MideaHVACAction]] = {
+        DeviceHVACMode.COOL: MideaHVACAction.COOLING,
+        DeviceHVACMode.DRY: MideaHVACAction.DRYING,
+        DeviceHVACMode.HEAT: MideaHVACAction.HEATING,
+    }
+
     # Bucket boundaries for the get-side threshold scan: each pair is the
     # next-lower set-point's value paired with the bucket name above it.
     _fan_speed_thresholds: ClassVar[tuple[tuple[int, ACFanSpeed], ...]] = (
@@ -274,6 +294,8 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.dry: False,
                 DeviceAttributes.aux_heating: False,
                 DeviceAttributes.boost_mode: False,
+                DeviceAttributes.follow_me: False,
+                DeviceAttributes.follow_me_temperature: None,
                 DeviceAttributes.power_saving: False,
                 DeviceAttributes.sleep_mode: False,
                 DeviceAttributes.frost_protect: False,
@@ -337,8 +359,13 @@ class MideaACDevice(MideaClimateDevice):
         )
         self._fresh_air_version: DeviceAttributes | None = None
         self._pending_self_clean: tuple[bool, float] | None = None
-        exceptions = AC_EXCEPTIONS.get(str(self.model), {})
-        self._temperature_step_exception: float = exceptions.get("temperature_step", 0)
+        self._exceptions = AC_EXCEPTIONS.get(
+            (str(self.model), None),
+            AC_EXCEPTIONS.get((str(self.model), self.subtype), {}),
+        )
+        self._temperature_step_exception: float = self._exceptions.get(
+            "temperature_step", 0
+        )
         self._used_subprotocol: bool = self._model_capabilities.uses_bb_protocol
         self._bb_sn8_flag: bool = False
         self._bb_timer: bool = False
@@ -346,13 +373,18 @@ class MideaACDevice(MideaClimateDevice):
         self._temperature_limits: dict[int, tuple[float, float]] | None = None
         # decoded B5 capability flags (accumulated across B5 frames)
         self._capabilities: dict[str, bool] = {}
-        self._attributes[DeviceAttributes.min_temperature] = exceptions.get(
+        self._attributes[DeviceAttributes.min_temperature] = self._exceptions.get(
             "min_temperature",
         )
-        self._attributes[DeviceAttributes.max_temperature] = exceptions.get(
+        self._attributes[DeviceAttributes.max_temperature] = self._exceptions.get(
             "max_temperature",
         )
-        self._power_analysis_method: int = exceptions.get("power_analysis_method", 1)
+        self._power_analysis_method: int = self._exceptions.get(
+            "power_analysis_method", 1
+        )
+        if self._exceptions.get("energy_counters_unsupported", False):
+            for attr in ENERGY_COUNTER_ATTRIBUTES:
+                self._attributes.pop(attr, None)
         # 0x7e temperature decoding is restricted to verified models.
         self._uses_new_protocol_temperature = (
             str(self.model) in NEW_PROTOCOL_TEMPERATURE_MODELS
@@ -360,6 +392,52 @@ class MideaACDevice(MideaClimateDevice):
         # Once 0x7e-derived temperatures are seen, ignore stale C0 temperature
         # fields to avoid brief UI flicker caused by query ordering.
         self._prefer_new_protocol_temperature: bool = False
+        self._settable_attributes.extend(
+            [
+                DeviceAttributes.prompt_tone,
+                DeviceAttributes.power,
+                DeviceAttributes.mode,
+                DeviceAttributes.target_temperature,
+                DeviceAttributes.fan_speed,
+                DeviceAttributes.swing_vertical,
+                DeviceAttributes.swing_horizontal,
+                DeviceAttributes.smart_eye,
+                DeviceAttributes.dry,
+                DeviceAttributes.aux_heating,
+                DeviceAttributes.boost_mode,
+                DeviceAttributes.follow_me,
+                DeviceAttributes.follow_me_temperature,
+                DeviceAttributes.power_saving,
+                DeviceAttributes.sleep_mode,
+                DeviceAttributes.frost_protect,
+                DeviceAttributes.comfort_mode,
+                DeviceAttributes.eco_mode,
+                DeviceAttributes.natural_wind,
+                DeviceAttributes.temp_fahrenheit,
+                DeviceAttributes.screen_display,
+                DeviceAttributes.screen_display_alternate,
+                DeviceAttributes.indirect_wind,
+                DeviceAttributes.breezeless,
+                DeviceAttributes.total_operating_consumption,
+                DeviceAttributes.electrify_time,
+                DeviceAttributes.total_operating_time,
+                DeviceAttributes.current_operating_time,
+                DeviceAttributes.fresh_air_power,
+                DeviceAttributes.fresh_air_fan_speed,
+                DeviceAttributes.fresh_air_mode,
+                DeviceAttributes.fresh_air_1,
+                DeviceAttributes.fresh_air_2,
+                DeviceAttributes.wind_lr_angle,
+                DeviceAttributes.wind_ud_angle,
+                DeviceAttributes.rate_select,
+                DeviceAttributes.out_silent,
+                DeviceAttributes.anion,
+                DeviceAttributes.sound,
+                DeviceAttributes.self_clean,
+                DeviceAttributes.pmv,
+                DeviceAttributes.error_code,
+            ]
+        )
 
     @property
     @override
@@ -431,6 +509,28 @@ class MideaACDevice(MideaClimateDevice):
             )
         except ValueError:
             return None
+
+    @override
+    def hvac_action(self, zone: int | None = None) -> MideaHVACAction | None:
+        """Midea AC device HVAC action, from the compressor frequency.
+
+        None when the power state or mode is unknown, when the device doesn't
+        report the compressor frequency, and in auto mode while the compressor
+        runs.
+        """
+        hvac_mode = self.hvac_mode(zone=zone)
+        if hvac_mode is None:
+            return None
+        if hvac_mode == DeviceHVACMode.OFF:
+            return MideaHVACAction.OFF
+        if hvac_mode == DeviceHVACMode.FAN_ONLY:
+            return MideaHVACAction.FAN
+        frequency = self._attributes[DeviceAttributes.compressor_frequency]
+        if not isinstance(frequency, int):
+            return None
+        if frequency == 0:
+            return MideaHVACAction.IDLE
+        return MideaACDevice._running_hvac_actions.get(hvac_mode)
 
     @override
     def set_hvac_mode(
@@ -828,15 +928,21 @@ class MideaACDevice(MideaClimateDevice):
         )
 
     def _update_capabilities(self, message: MessageACResponse) -> dict[str, Any]:
-        """Accumulate decoded B5 capability flags from a B5 response.
+        """Accumulate decoded capability flags from B5 and B1 responses.
 
         Returns a status delta so a capability-only frame (no DeviceAttributes
         changed) still reaches update_all(); callers that derive state from
         `capabilities` would otherwise never be notified of the change.
         """
-        if not hasattr(message, "capabilities"):
-            return {}
-        new_capabilities = message.capabilities
+        new_capabilities = dict(getattr(message, "capabilities", {}))
+        if (
+            message.body_type == ListTypes.B1
+            and getattr(message, "screen_display_new", False)
+            and "display_control" not in self._capabilities
+        ):
+            # 00000Q11/Q16/Q18 (subtype 44204) omit b5_screen_display but report
+            # screen_display in B1 and accept the 0x41 toggle. Explicit B5 wins.
+            new_capabilities["display_control"] = True
         if all(
             self._capabilities.get(key) == value
             for key, value in new_capabilities.items()
@@ -896,9 +1002,8 @@ class MideaACDevice(MideaClimateDevice):
         if message is not None and hasattr(message, "temperature_limits"):
             self._temperature_limits = message.temperature_limits
         b5 = self._b5_temperature_limits()
-        exceptions = AC_EXCEPTIONS.get(str(self.model), {})
-        minimum = exceptions.get("min_temperature", b5[0] if b5 else None)
-        maximum = exceptions.get("max_temperature", b5[1] if b5 else None)
+        minimum = self._exceptions.get("min_temperature", b5[0] if b5 else None)
+        maximum = self._exceptions.get("max_temperature", b5[1] if b5 else None)
         self._attributes[DeviceAttributes.min_temperature] = minimum
         self._attributes[DeviceAttributes.max_temperature] = maximum
         return {
@@ -926,6 +1031,7 @@ class MideaACDevice(MideaClimateDevice):
             False,
         )
         message.boost_mode = self._attributes.get(DeviceAttributes.boost_mode, False)
+        message.follow_me = self._attributes.get(DeviceAttributes.follow_me, False)
         message.power_saving = self._attributes.get(
             DeviceAttributes.power_saving,
             False,
@@ -1041,6 +1147,7 @@ class MideaACDevice(MideaClimateDevice):
         message.power = self._attributes[DeviceAttributes.power]
         message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
         message.aux_heating = self._attributes[DeviceAttributes.aux_heating]
+        message.follow_me = self._attributes[DeviceAttributes.follow_me]
         message.mode = self._attributes[DeviceAttributes.mode]
         message.target_temperature = self._attributes[
             DeviceAttributes.target_temperature
@@ -1075,11 +1182,6 @@ class MideaACDevice(MideaClimateDevice):
             if exhaust
             else DeviceAttributes.fresh_air_fan_speed
         )
-        mode_attribute = (
-            DeviceAttributes.fresh_air_exhaust_mode
-            if exhaust
-            else DeviceAttributes.fresh_air_mode
-        )
         current_speed = int(
             self._attributes[speed_attribute]
             or (
@@ -1098,7 +1200,7 @@ class MideaACDevice(MideaClimateDevice):
             requested_speed = max(0, min(int(value), 100))
             power = requested_speed > 0
             speed = requested_speed or current_speed
-        elif attr == mode_attribute:
+        else:
             mode_speed = self.get_dict_key_by_value(
                 "_bb_fresh_air_exhaust_speeds"
                 if exhaust
@@ -1124,11 +1226,36 @@ class MideaACDevice(MideaClimateDevice):
             message = self.make_message_set()
         return message
 
-    def set_attribute(self, attr: str, value: bool | float | str) -> None:
+    def _make_follow_me_temperature_message(
+        self,
+        value: bool | float | str,
+    ) -> MessageFollowMeTemperature:
+        """Midea AC device make follow me temperature message."""
+        temperature = float(value)
+        if not (
+            math.isfinite(temperature)
+            and FOLLOW_ME_MIN_TEMPERATURE <= temperature <= FOLLOW_ME_MAX_TEMPERATURE
+        ):
+            msg = f"[ac] Unsupported follow me temperature: {value}"
+            raise ValueError(msg)
+        message = MessageFollowMeTemperature(
+            self._message_protocol_version,
+            temperature,
+        )
+        message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+        # A running unit turns follow me on with the report; cache it so an
+        # immediate follow-up write doesn't send follow_me=False and turn it off.
+        if self._attributes[DeviceAttributes.power]:
+            self._attributes[DeviceAttributes.follow_me] = True
+        return message
+
+    @override
+    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea AC device set attribute."""
         # if nat a sensor
         message: (
             MessageToggleDisplay
+            | MessageFollowMeTemperature
             | MessageNewProtocolSet
             | MessageSubProtocolFreshAirSet
             | MessageSubProtocolSet
@@ -1174,6 +1301,8 @@ class MideaACDevice(MideaClimateDevice):
                 ):
                     message = MessageToggleDisplay(self._message_protocol_version)
                     message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+            elif attr == DeviceAttributes.follow_me_temperature:
+                message = self._make_follow_me_temperature_message(value)
             elif self._model_capabilities.has_bb_fresh_air and attr in {
                 DeviceAttributes.fresh_air_power,
                 DeviceAttributes.fresh_air_fan_speed,
@@ -1250,6 +1379,8 @@ class MideaACDevice(MideaClimateDevice):
                 self.update_all(
                     {DeviceAttributes.self_clean.value: optimistic_self_clean},
                 )
+            return True
+        return False
 
     @override
     def set_target_temperature(
@@ -1262,22 +1393,29 @@ class MideaACDevice(MideaClimateDevice):
         message: MessageSubProtocolSet | MessageGeneralSet = (
             self._make_message_uniq_set()
         )
-        message.target_temperature = (
-            round(target_temperature / self.temperature_step) * self.temperature_step
+        # Fahrenheit targets map to 0.5 °C steps regardless of half_degree_steps
+        step = (
+            TEMPERATURE_STEP_HALF
+            if self._attributes[DeviceAttributes.temp_fahrenheit]
+            else self.temperature_step
         )
+        message.target_temperature = round(target_temperature / step) * step
         if hvac_mode is not None:
             message.power = hvac_mode != DeviceHVACMode.OFF
             message.mode = hvac_mode
         self.build_send(message)
+        if hvac_mode is not None:
+            # Cache the power state like a mode change does (#495), so an
+            # immediate follow-up write doesn't send the stale one.
+            self._attributes[DeviceAttributes.power] = message.power
+            if message.power:
+                self._attributes[DeviceAttributes.mode] = hvac_mode
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:
         """Midea AC device set swing."""
-        message: MessageSubProtocolSet | MessageGeneralSet = (
-            self._make_message_uniq_set()
-        )
-        if isinstance(message, MessageGeneralSet):
-            message.swing_vertical = swing_vertical
-            message.swing_horizontal = swing_horizontal
+        message = self.make_message_set()
+        message.swing_vertical = swing_vertical
+        message.swing_horizontal = swing_horizontal
         self.build_send(message)
 
 

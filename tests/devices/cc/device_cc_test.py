@@ -15,6 +15,7 @@ from midealocal.devices.cc.message import (
     MessageQuery,
     MessageSet,
 )
+from midealocal.exceptions import SocketException
 from midealocal.message import MessageType
 from tests.base_classes.climate_test import DummyFanMode, DummyHVACMode, DummySwingMode
 
@@ -51,7 +52,13 @@ def _legacy_frame(
     return _build_message(message_type, body)
 
 
-def _fe_frame(fan_speed: int = 5) -> bytes:
+def _fe_frame(
+    fan_speed: int = 5,
+    vertical_angle: int = 0x06,
+    vertical_supported: int = 0,
+    horizontal_supported: int = 0,
+    horizontal_angle: int = 0,
+) -> bytes:
     """Build a 0xFE VRF panel CC query response frame."""
     body = bytearray(70)
     body[0] = 0x01  # body_type X01
@@ -62,7 +69,10 @@ def _fe_frame(fan_speed: int = 5) -> bytes:
     body[13] = 235  # indoor temperature -> 235 / 10 = 23.5
     body[31] = 0x02  # operational mode COOL -> index 4
     body[34] = fan_speed
-    body[41] = 0x06  # vertical louver auto -> swing on
+    body[40] = vertical_supported  # vertical louver angles reported
+    body[41] = vertical_angle  # vertical louver, 0x06 = auto -> swing on
+    body[42] = horizontal_supported  # horizontal louver present
+    body[43] = horizontal_angle  # horizontal louver, 0x06 = auto
     body[56] = 1  # eco on
     body[60] = 1  # sleep on
     return _build_message(MessageType.query, body)
@@ -457,6 +467,10 @@ class TestMideaCCDevice:
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_raw_fan_mode(fan_modes[0])
             mock_send.assert_called_once()
+        expected = next(
+            mode for mode in self.device.fan_modes if mode.name.lower() == fan_modes[0]
+        )
+        assert mock_send.call_args[0][0].fan_speed == int(expected)
 
     def test_set_fan_mode_unsupported(self) -> None:
         """Test unsupported MideaFanMode."""
@@ -552,6 +566,24 @@ class TestMideaCCDeviceFEControl:
             subtype=1,
         )
         self.device.process_message(_fe_frame(fan_speed=3))
+
+    def test_set_raw_fan_mode_sends_fan_speed(self) -> None:
+        """set_raw_fan_mode sends the requested 0xFE fan speed code."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_raw_fan_mode("level_5")
+        mock_send.assert_called_once()
+        message = mock_send.call_args[0][0]
+        assert isinstance(message, MessageFEControl)
+        assert message._controls == [(CCControlId.FAN_SPEED, 5)]
+
+    def test_set_fan_mode_rejects_other_fan_table(self) -> None:
+        """A member of another fan table is rejected even if its value matches."""
+        with (
+            patch.object(self.device, "build_send") as mock_send,
+            pytest.raises(ValueError, match="Unsupported fan mode"),
+        ):
+            self.device.set_fan_mode(CCFanSpeed3Level.MEDIUM)
+        mock_send.assert_not_called()
 
     def test_fe_temperature_value(self) -> None:
         """Target temperatures are encoded as value * 2 + 80."""
@@ -740,3 +772,219 @@ class TestMideaCCDeviceFEControl:
         with patch.object(self.device, "build_send") as mock_send:
             self.device.set_attribute(DeviceAttributes.night_light.value, True)
             mock_send.assert_not_called()
+
+
+class TestMideaCCDeviceFELouvers:
+    """Test Midea CC Device 0xFE panel with vertical and horizontal louvers."""
+
+    device: MideaCCDevice
+
+    @staticmethod
+    def _new_device() -> MideaCCDevice:
+        return MideaCCDevice(
+            name="Test Device",
+            device_id=1,
+            ip_address="192.168.1.1",
+            port=6444,
+            token="AA",
+            key="BB",
+            device_protocol=ProtocolVersion.V1,
+            model="test_model",
+            subtype=1,
+        )
+
+    @pytest.fixture(autouse=True)
+    def _setup_device(self) -> None:
+        """Midea CC Device setup in 0xFE mode with both louvers."""
+        self.device = self._new_device()
+        self.device.process_message(
+            _fe_frame(
+                vertical_angle=2,
+                vertical_supported=1,
+                horizontal_supported=1,
+                horizontal_angle=4,
+            ),
+        )
+
+    def _set(
+        self,
+        attr: DeviceAttributes,
+        value: bool | int,
+    ) -> list[list[tuple[CCControlId, int]]]:
+        """Set an attribute and return the controls of every frame sent."""
+        with patch.object(self.device, "build_send") as mock_send:
+            self.device.set_attribute(attr.value, value)
+        return [call[0][0]._controls for call in mock_send.call_args_list]
+
+    def test_swing_modes_stay_on_off(self) -> None:
+        """The swing mode keeps meaning the vertical louver."""
+        assert self.device.raw_swing_modes == ["off", "on"]
+        assert self.device.raw_swing_mode == "off"
+
+    def test_capabilities_reported_once(self) -> None:
+        """Louver capabilities are reported as a status delta only when changed."""
+        device = self._new_device()
+        frame = _fe_frame(horizontal_supported=1, horizontal_angle=4)
+        status = device.process_message(frame)
+        assert status["capabilities"] == {
+            "swing_vertical_angle": False,
+            "swing_horizontal_angle": True,
+        }
+        assert "capabilities" not in device.process_message(frame)
+
+    def test_angle_attributes_follow_capabilities(self) -> None:
+        """Louver angle attributes are only exposed for supported louvers."""
+        attributes = self.device.attributes
+        assert attributes[DeviceAttributes.vertical_swing_angle] == 2
+        assert attributes[DeviceAttributes.horizontal_swing_angle] == 4
+        self.device.process_message(_fe_frame(vertical_supported=1))
+        assert DeviceAttributes.horizontal_swing_angle not in self.device.attributes
+
+    def test_legacy_device_has_no_louver_capabilities(self) -> None:
+        """A legacy (non-0xFE) device reports no louver capabilities."""
+        device = self._new_device()
+        status = device.process_message(_legacy_frame())
+        assert "capabilities" not in status
+        assert DeviceAttributes.horizontal_swing_angle not in device.attributes
+        assert device.raw_swing_modes == ["off", "on"]
+
+    def test_status_omits_unsupported_angles(self) -> None:
+        """Pushed status leaves out the angle of a louver the panel lacks."""
+        device = self._new_device()
+        status = device.process_message(
+            _fe_frame(vertical_angle=3, horizontal_supported=1, horizontal_angle=5),
+        )
+        assert status[DeviceAttributes.horizontal_swing_angle.value] == 5
+        assert DeviceAttributes.vertical_swing_angle.value not in status
+
+    @pytest.mark.parametrize(
+        ("attr", "control"),
+        [
+            (DeviceAttributes.vertical_swing_angle, CCControlId.SWING),
+            (DeviceAttributes.horizontal_swing_angle, CCControlId.HORZ_SWING),
+        ],
+        ids=["vertical", "horizontal"],
+    )
+    @pytest.mark.parametrize("angle", [1, 3, 5, 6])
+    def test_set_angle_sends_one_control(
+        self,
+        attr: DeviceAttributes,
+        control: CCControlId,
+        angle: int,
+    ) -> None:
+        """Each louver is set on its own, with one control in one frame."""
+        assert self._set(attr, angle) == [[(control, angle)]]
+        assert self.device.attributes[attr] == angle
+
+    def test_vertical_angle_updates_swing(self) -> None:
+        """The vertical louver angle drives the swing mode."""
+        self._set(DeviceAttributes.vertical_swing_angle, 6)
+        assert self.device.raw_swing_mode == "on"
+        self._set(DeviceAttributes.vertical_swing_angle, 1)
+        assert self.device.raw_swing_mode == "off"
+
+    def test_horizontal_angle_leaves_vertical_alone(self) -> None:
+        """Setting the horizontal louver does not touch the vertical one."""
+        self._set(DeviceAttributes.vertical_swing_angle, 6)
+        self._set(DeviceAttributes.horizontal_swing_angle, 6)
+        assert self.device.attributes[DeviceAttributes.vertical_swing_angle] == 6
+        assert self.device.raw_swing_mode == "on"
+
+    @pytest.mark.parametrize("angle", [0, 7])
+    def test_invalid_angle_raises(self, angle: int) -> None:
+        """An angle outside 1-6 is rejected without sending anything."""
+        with pytest.raises(ValueError, match="Invalid louver angle"):
+            self._set(DeviceAttributes.horizontal_swing_angle, angle)
+        assert self.device.attributes[DeviceAttributes.horizontal_swing_angle] == 4
+
+    def test_non_integer_angle_raises(self) -> None:
+        """A boolean is not taken as an angle."""
+        with pytest.raises(TypeError, match="Invalid louver angle"):
+            self._set(DeviceAttributes.vertical_swing_angle, True)
+
+    def test_unsupported_louver_raises(self) -> None:
+        """A louver the panel does not report cannot be set."""
+        self.device.process_message(_fe_frame(vertical_supported=1))
+        with pytest.raises(ValueError, match="not supported"):
+            self._set(DeviceAttributes.horizontal_swing_angle, 3)
+
+    def test_failed_send_keeps_cached_angle(self) -> None:
+        """The cached angle only changes once the frame was written."""
+        with (
+            patch.object(self.device, "build_send", side_effect=SocketException),
+            pytest.raises(SocketException),
+        ):
+            self.device.set_attribute(
+                DeviceAttributes.horizontal_swing_angle.value,
+                6,
+            )
+        assert self.device.attributes[DeviceAttributes.horizontal_swing_angle] == 4
+
+    @pytest.mark.parametrize(
+        ("value", "angle"),
+        [(True, 0x06), (False, 2)],
+        ids=["on", "off"],
+    )
+    def test_swing_attribute_moves_vertical_louver(
+        self,
+        value: bool,
+        angle: int,
+    ) -> None:
+        """Swing on/off moves only the vertical louver; off restores its angle."""
+        self._set(DeviceAttributes.vertical_swing_angle, 6)
+        assert self._set(DeviceAttributes.swing, value) == [
+            [(CCControlId.SWING, angle)],
+        ]
+        assert self.device.attributes[DeviceAttributes.vertical_swing_angle] == angle
+        assert self.device.attributes[DeviceAttributes.horizontal_swing_angle] == 4
+        assert self.device.raw_swing_mode == ("on" if value else "off")
+
+    def test_swing_off_returns_to_last_written_angle(self) -> None:
+        """A fixed angle set from here is where swing-off stops next."""
+        self._set(DeviceAttributes.vertical_swing_angle, 5)
+        self._set(DeviceAttributes.swing, True)
+        assert self._set(DeviceAttributes.swing, False) == [
+            [(CCControlId.SWING, 5)],
+        ]
+
+    def test_failed_angle_write_is_not_remembered(self) -> None:
+        """A fixed angle that was not written is not where swing-off stops."""
+        with (
+            patch.object(self.device, "build_send", side_effect=SocketException),
+            pytest.raises(SocketException),
+        ):
+            self.device.set_attribute(DeviceAttributes.vertical_swing_angle.value, 5)
+        assert self._set(DeviceAttributes.swing, False) == [
+            [(CCControlId.SWING, 2)],
+        ]
+
+    def test_angle_without_capability_is_ignored(self) -> None:
+        """An angle byte from a panel without that louver is not kept."""
+        device = self._new_device()
+        device.process_message(_fe_frame(vertical_angle=4))
+        assert device.get_attribute(DeviceAttributes.vertical_swing_angle) is None
+        # support appears later while the louver swings: no stale stop angle
+        device.process_message(_fe_frame(vertical_angle=6, vertical_supported=1))
+        with patch.object(device, "build_send") as mock_send:
+            device.set_attribute(DeviceAttributes.swing.value, False)
+        assert mock_send.call_args_list[0][0][0]._controls == [
+            (CCControlId.SWING, 0x03),
+        ]
+
+    def test_swing_off_without_known_angle_uses_default(self) -> None:
+        """Without a known fixed angle, the vertical louver stops at the default."""
+        device = self._new_device()
+        device.process_message(_fe_frame(vertical_supported=1))
+        with patch.object(device, "build_send") as mock_send:
+            device.set_attribute(DeviceAttributes.swing.value, False)
+        assert mock_send.call_args_list[0][0][0]._controls == [
+            (CCControlId.SWING, 0x03),
+        ]
+
+    def test_legacy_device_ignores_angles(self) -> None:
+        """A legacy (non-0xFE) device does not send louver angles."""
+        device = self._new_device()
+        device.process_message(_legacy_frame())
+        with patch.object(device, "build_send") as mock_send:
+            device.set_attribute(DeviceAttributes.vertical_swing_angle.value, 3)
+        mock_send.assert_not_called()

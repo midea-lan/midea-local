@@ -8,13 +8,15 @@ import pytest
 from midealocal.base_classes.climate import (
     DEFAULT_MAX_TARGET_TEMPERATURE,
     DEFAULT_MIN_TARGET_TEMPERATURE,
+    MideaHVACAction,
 )
 from midealocal.const import ProtocolVersion
 from midealocal.const.climate_exceptions import AC_EXCEPTIONS, ClimateExceptions
-from midealocal.devices.ac import DeviceAttributes, MideaACDevice
+from midealocal.devices.ac import DeviceAttributes, DeviceHVACMode, MideaACDevice
 from midealocal.devices.ac.message import (
     MessageCapabilitiesAdditionalQuery,
     MessageCapabilitiesQuery,
+    MessageFollowMeTemperature,
     MessageGroupOneQuery,
     MessageGroupSevenQuery,
     MessageGroupThreeQuery,
@@ -23,6 +25,7 @@ from midealocal.devices.ac.message import (
     MessageHumidityQuery,
     MessageNewProtocolQuery,
     MessageNewProtocolSelfCleanQuery,
+    MessageNewProtocolSet,
     MessagePowerQuery,
     MessageQuery,
     MessageSubProtocolFreshAirSet,
@@ -52,6 +55,30 @@ _Q11_B5_REPLIES = (
         "aa3fac00000000000803b50b1e02010113020101220201001902010039000101510001"
         "01090001010a000101480001012402010167000102e30001010000cf9b",
     ),
+)
+# Captured from a 00000Q18 split unit (subtype 44204): neither B5 reply carries
+# b5_screen_display, but its B1 reply reports screen_display (0x17 = 100) and the
+# unit accepts the 0x41 display toggle.
+_Q18_B5_REPLIES = (
+    bytes.fromhex(
+        "aa3dac00000000000203b50a12020101180001001402010015020101160201001a0201"
+        "01100201011f020100250207203c203c203c00400001000100bd46",
+    ),
+    bytes.fromhex(
+        "aa2fac00000000000203b5081e0201011302010022020100190201003900010142000101"
+        "090001010a00010100006de7",
+    ),
+)
+_Q18_B1_REPLY = bytes.fromhex(
+    "aa3aac00000000000203b10a420000010118000000150000001700000164330000004b0000"
+    "000a000001000900000100cd0000002c000000007a67",
+)
+
+# Captured from a 00000Q1F split unit: C0 reply to a follow me report of 20 °C
+# while running with follow me off; it reports the sent value as indoor
+# temperature and turns follow me on.
+_Q1F_FOLLOW_ME_REPLY = bytes.fromhex(
+    "aa28ac00000000000803c00181667f7f003f8000005a4a0500400000000000000001000000001b7344",
 )
 
 
@@ -86,6 +113,7 @@ class TestMideaACDevice:
         assert not self.device.attributes[DeviceAttributes.swing_horizontal]
         assert not self.device.attributes[DeviceAttributes.power_saving]
         assert not self.device.attributes[DeviceAttributes.out_silent]
+        assert not self.device.attributes[DeviceAttributes.follow_me]
         assert self.device.temperature_step == 1.0
         assert self.device.fresh_air_fan_speeds is not None
         assert DeviceAttributes.compressor_frequency in self.device.attributes
@@ -149,43 +177,65 @@ class TestMideaACDevice:
 
         assert device.temperature_step == expected_step
 
-    def test_power_analysis_method_exception(self) -> None:
+    @pytest.mark.parametrize(
+        ("exceptions", "expected_power_analysis_method"),
+        [
+            pytest.param({}, PowerFormats.BCD, id="no_exceptions"),
+            pytest.param(
+                {("test_model", None): {"power_analysis_method": 12}},
+                PowerFormats.BINARY1,
+                id="no_subtype_exceptions",
+            ),
+            pytest.param(
+                {("test_model", 1): {"power_analysis_method": 12}},
+                PowerFormats.BINARY1,
+                id="exact_subtype_exception",
+            ),
+            pytest.param(
+                {("test_model", 2): {"power_analysis_method": 101}},
+                PowerFormats.BCD,
+                id="wrong_subtype_exception",
+            ),
+        ],
+    )
+    def test_power_analysis_method_exception(
+        self,
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
+        expected_power_analysis_method: PowerFormats,
+    ) -> None:
         """Test a model exception can select BCD energy with binary power."""
-        with patch.dict(
-            AC_EXCEPTIONS,
-            {"test_model": {"power_analysis_method": 101}},
-        ):
+        with patch.dict(AC_EXCEPTIONS, exceptions):
             device = self._make_device("test_model", 1)
 
-        assert device._power_analysis_method == PowerFormats.BCD_ENERGY_BINARY_POWER
+        assert device._power_analysis_method == expected_power_analysis_method
 
     @pytest.mark.parametrize(
         ("exceptions", "b5_electricity", "expected_energy", "expected_power"),
         [
             pytest.param({}, 1, 24.56, 5.0, id="no_energy_stats"),
             pytest.param(
-                {"test_model": {"power_analysis_method": 12}},
+                {("test_model", None): {"power_analysis_method": 12}},
                 None,
                 77.66,
                 8.0,
                 id="exception_without_b5",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 12}},
+                {("test_model", None): {"power_analysis_method": 12}},
                 3,
                 24.56,
                 5.0,
                 id="b5_bcd_over_binary_exception",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 101}},
+                {("test_model", None): {"power_analysis_method": 101}},
                 2,
                 24.56,
                 8.0,
                 id="bcd_exception_agrees_with_b5",
             ),
             pytest.param(
-                {"test_model": {"power_analysis_method": 2}},
+                {("test_model", None): {"power_analysis_method": 2}},
                 4,
                 776.6,
                 8.0,
@@ -195,7 +245,7 @@ class TestMideaACDevice:
     )
     def test_power_format_from_b5_energy_bcd(
         self,
-        exceptions: dict[str, ClimateExceptions],
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
         b5_electricity: int | None,
         expected_energy: float,
         expected_power: float,
@@ -228,16 +278,67 @@ class TestMideaACDevice:
         assert device.attributes[DeviceAttributes.total_energy_consumption] == 77.66
         assert device.attributes[DeviceAttributes.realtime_power] == 8.0
 
+    def test_set_follow_me_temperature(self) -> None:
+        """Test set follow me temperature."""
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 21.5)
+            message = mock_build_send.call_args[0][0]
+            assert isinstance(message, MessageFollowMeTemperature)
+            assert message.temperature == 21.5
+            assert message.prompt_tone is True
+            assert (
+                self.device.attributes[DeviceAttributes.follow_me_temperature] == 21.5
+            )
+
+            self.device.set_attribute(DeviceAttributes.prompt_tone.value, False)
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 21.5)
+            assert mock_build_send.call_args[0][0].prompt_tone is False
+
+    @pytest.mark.parametrize("power", [True, False])
+    def test_set_follow_me_temperature_then_temperature(self, power: bool) -> None:
+        """Test follow me is kept by a write right after the report."""
+        self.device._attributes[DeviceAttributes.power] = power
+        self.device._attributes[DeviceAttributes.follow_me] = False
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_attribute(DeviceAttributes.follow_me_temperature, 20)
+            self.device.set_raw_target_temperature(21, None)
+            assert mock_build_send.call_args[0][0].follow_me is power
+
+    def test_follow_me_temperature_reply(self) -> None:
+        """Test follow me temperature reply."""
+        self.device.process_message(_Q1F_FOLLOW_ME_REPLY)
+        assert self.device.attributes[DeviceAttributes.indoor_temperature] == 20.0
+        assert self.device.attributes[DeviceAttributes.follow_me] is True
+
+    @pytest.mark.parametrize("temperature", [-0.5, 37.5, float("nan"), float("inf")])
+    def test_set_follow_me_temperature_out_of_range(self, temperature: float) -> None:
+        """Test set follow me temperature out of range."""
+        with (
+            patch.object(self.device, "build_send") as mock_build_send,
+            pytest.raises(ValueError, match="Unsupported follow me temperature"),
+        ):
+            self.device.set_attribute(
+                DeviceAttributes.follow_me_temperature, temperature
+            )
+        mock_build_send.assert_not_called()
+        assert self.device.attributes[DeviceAttributes.follow_me_temperature] is None
+
     def test_set_attribute(self) -> None:
         """Test set attribute."""
         with (
-            patch.object(self.device, "send_message_v2") as mock_build_send,
+            patch.object(self.device, "build_send") as mock_build_send,
             patch(
                 "midealocal.devices.ac.MessageACResponse",
             ) as mock_message_response,
         ):
             self.device.set_attribute(DeviceAttributes.power.value, True)
             mock_build_send.assert_called()
+            mock_build_send.reset_mock()
+
+            self.device.set_attribute(DeviceAttributes.follow_me, True)
+            mock_build_send.assert_called()
+            assert mock_build_send.call_args[0][0].follow_me is True
+            mock_build_send.reset_mock()
 
             self.device.set_attribute(DeviceAttributes.power.value, False)
             mock_build_send.assert_called()
@@ -412,12 +513,36 @@ class TestMideaACDevice:
             assert temp_message.mode == 2
             assert temp_message.target_temperature == 21
 
+    def test_set_temperature_with_mode_then_temperature_keeps_unit_on(self) -> None:
+        """Test a temperature write right after a power-on with a mode stays on."""
+        self.device._attributes[DeviceAttributes.power] = False
+        self.device._attributes[DeviceAttributes.mode] = 0
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature(21, "cool")
+            assert mock_build_send.call_args[0][0].power is True
+            self.device.set_raw_target_temperature(22, None)
+            message = mock_build_send.call_args[0][0]
+            assert message.power is True
+            assert message.mode == DeviceHVACMode.COOL
+            assert message.target_temperature == 22
+
+    def test_set_temperature_with_off_then_temperature_keeps_unit_off(self) -> None:
+        """Test a temperature write right after a power-off with a mode stays off."""
+        self.device._attributes[DeviceAttributes.power] = False
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature(21, "cool")
+            self.device.set_raw_target_temperature(21, "off")
+            self.device.set_raw_target_temperature(22, None)
+            message = mock_build_send.call_args[0][0]
+            assert message.power is False
+            assert self.device.attributes[DeviceAttributes.mode] == DeviceHVACMode.COOL
+
     @pytest.mark.parametrize(
         ("exceptions", "initial_limits", "b5_limits"),
         [
             pytest.param({}, (None, None), (17.0, 30.0), id="b5"),
             pytest.param(
-                {"test_model": {"min_temperature": 16, "max_temperature": 28}},
+                {("test_model", None): {"min_temperature": 16, "max_temperature": 28}},
                 (16, 28),
                 (16, 28),
                 id="model_exception",
@@ -426,7 +551,7 @@ class TestMideaACDevice:
     )
     def test_temperature_limits_exception(
         self,
-        exceptions: dict[str, ClimateExceptions],
+        exceptions: dict[tuple[str, str | None], ClimateExceptions],
         initial_limits: tuple[float | None, float | None],
         b5_limits: tuple[float, float],
     ) -> None:
@@ -655,6 +780,50 @@ class TestMideaACDevice:
         assert frequency[DeviceAttributes.compressor_frequency] == 47
         assert frequency[DeviceAttributes.target_compressor_frequency] == 49
 
+    def test_process_bb_fresh_air_full_speed(self) -> None:
+        """Test a BB intake speed at the top preset maps to full."""
+        device = self._make_device("23096633", 1)
+        basic_body = bytearray(56)
+        basic_body[:6] = bytearray([0xBB, 0, 0, 0, 0, 0x11])
+        basic_body[51] = 0x01
+        basic_body[52] = 100
+
+        status = device.process_message(self._response(basic_body))
+
+        assert status[DeviceAttributes.fresh_air_mode] == "full"
+
+    def test_process_b1_fresh_air_full_speed(self) -> None:
+        """Test a B1 fresh air speed at the top preset maps to full."""
+        # fresh_air_2 (0x004B): power, fan speed, temperature
+        body = bytearray([0xB1, 0x01, 0x4B, 0x00, 0x00, 0x03, 0x01, 100, 0xFF])
+
+        status = self.device.process_message(self._response(body))
+
+        assert status[DeviceAttributes.fresh_air_power.value] is True
+        assert status[DeviceAttributes.fresh_air_fan_speed.value] == 100
+        assert status[DeviceAttributes.fresh_air_mode.value] == "full"
+
+    @pytest.mark.parametrize(
+        ("attr", "value"),
+        [
+            pytest.param(DeviceAttributes.fresh_air_power, True, id="power"),
+            pytest.param(DeviceAttributes.fresh_air_fan_speed, 60, id="fan_speed"),
+        ],
+    )
+    def test_set_fresh_air_without_reported_version(
+        self,
+        attr: DeviceAttributes,
+        value: bool | int,
+    ) -> None:
+        """Test fresh air settings send no fresh air param before one is reported."""
+        with patch.object(self.device, "build_send") as build_send:
+            self.device.set_attribute(attr, value)
+
+        message = build_send.call_args.args[0]
+        assert isinstance(message, MessageNewProtocolSet)
+        assert message.fresh_air_1 is None
+        assert message.fresh_air_2 is None
+
     def test_process_c1_frequency(self) -> None:
         """Test verified C1 model publishes compressor frequency."""
         device = self._make_device("22390001", 8)
@@ -861,6 +1030,48 @@ class TestMideaACDevice:
         self.device.process_message(self._response(second))
         assert DeviceAttributes.anion in self.device.attributes
         assert DeviceAttributes.rate_select not in self.device.attributes
+
+    def test_display_control_from_b1_when_b5_omits_it(self) -> None:
+        """Test a B1 screen_display reply enables display control B5 left out."""
+        for frame in _Q18_B5_REPLIES:
+            self.device.process_message(frame)
+        assert DeviceAttributes.screen_display not in self.device.attributes
+
+        self.device.process_message(_Q18_B1_REPLY)
+
+        assert DeviceAttributes.screen_display in self.device.attributes
+
+    def test_display_control_not_inferred_from_b1_without_value(self) -> None:
+        """Test a B1 reply listing screen_display with no value enables nothing."""
+        body = bytearray([0xB1, 0x01])
+        body += bytearray([0x17, 0x00, 0x00, 0x00])  # screen_display, length 0
+
+        self.device.process_message(self._response(body))
+
+        assert DeviceAttributes.screen_display not in self.device.attributes
+
+    def test_display_control_not_inferred_from_b0_set_reply(self) -> None:
+        """Test a B0 set reply carrying screen_display enables nothing."""
+        # Captured 00000Q16 reply rejecting a screen_display set (status 0x10).
+        frame = bytes.fromhex("aa18ac00000000000202b0021a00000100170010016400a43b")
+
+        self.device.process_message(frame)
+
+        assert DeviceAttributes.screen_display not in self.device.attributes
+
+    @pytest.mark.parametrize("b5_first", [True, False])
+    def test_b5_display_unsupported_wins_over_b1(self, b5_first: bool) -> None:
+        """Test an explicit B5 'no display control' is kept whatever arrives first."""
+        body = bytearray([0xB5, 0x01])
+        body += bytearray([0x24, 0x02, 0x01, 0])  # b5_screen_display: unsupported
+        frames = [self._response(body), _Q18_B1_REPLY]
+        if not b5_first:
+            frames.reverse()
+
+        for frame in frames:
+            self.device.process_message(frame)
+
+        assert DeviceAttributes.screen_display not in self.device.attributes
 
     def test_process_message(self) -> None:
         """Test process message."""
@@ -1081,6 +1292,26 @@ class TestMideaACDevice:
             mock_build_send.assert_called_once()
             message = mock_build_send.call_args[0][0]
             assert message.target_temperature == expected_step_half
+
+    @pytest.mark.parametrize(
+        ("fahrenheit", "celsius"),
+        [
+            pytest.param(73, 23.0, id="73F"),
+            pytest.param(74, 23.5, id="74F"),
+            pytest.param(75, 24.0, id="75F"),
+        ],
+    )
+    def test_set_target_temperature_fahrenheit_half_step(
+        self,
+        fahrenheit: int,
+        celsius: float,
+    ) -> None:
+        """Fahrenheit targets keep the half-degree bit without half_degree_steps."""
+        self.device._attributes[DeviceAttributes.temp_fahrenheit] = True
+        with patch.object(self.device, "build_send") as mock_build_send:
+            self.device.set_raw_target_temperature((fahrenheit - 32) / 1.8, "auto")
+            message = mock_build_send.call_args[0][0]
+            assert message.target_temperature == celsius
 
     def test_process_message_ignores_stale_c0_temperatures_after_new_protocol(
         self,
@@ -1609,3 +1840,70 @@ class TestMideaACDevice:
         self.device._attributes.pop(DeviceAttributes.anion)
         message = self.device.make_message_set()
         assert not message.anion
+
+    @pytest.mark.parametrize(
+        ("power", "mode", "frequency", "expected"),
+        [
+            pytest.param(True, 2, 52, MideaHVACAction.COOLING, id="cool_running"),
+            pytest.param(True, 2, 0, MideaHVACAction.IDLE, id="cool_stopped"),
+            pytest.param(True, 2, None, None, id="cool_frequency_unknown"),
+            pytest.param(True, 4, 60, MideaHVACAction.HEATING, id="heat_running"),
+            pytest.param(True, 4, 0, MideaHVACAction.IDLE, id="heat_stopped"),
+            pytest.param(True, 4, None, None, id="heat_frequency_unknown"),
+            pytest.param(True, 3, 30, MideaHVACAction.DRYING, id="dry_running"),
+            pytest.param(True, 3, 0, MideaHVACAction.IDLE, id="dry_stopped"),
+            pytest.param(True, 3, None, None, id="dry_frequency_unknown"),
+            pytest.param(True, 1, 40, None, id="auto_running"),
+            pytest.param(True, 1, 0, MideaHVACAction.IDLE, id="auto_stopped"),
+            pytest.param(True, 5, 40, MideaHVACAction.FAN, id="fan_only"),
+            pytest.param(False, 2, 52, MideaHVACAction.OFF, id="powered_off"),
+            pytest.param(None, 2, 52, None, id="power_unknown"),
+            pytest.param(None, 2, 0, None, id="power_unknown_compressor_stopped"),
+            pytest.param(True, 0, 52, None, id="mode_zero_while_powered_on"),
+            pytest.param(True, 9, 52, None, id="mode_unrecognised"),
+            pytest.param(True, 9, 0, None, id="mode_unrecognised_compressor_stopped"),
+            pytest.param(True, 2, "52", None, id="frequency_not_int"),
+        ],
+    )
+    def test_hvac_action(
+        self,
+        power: bool | None,
+        mode: int,
+        frequency: int | str | None,
+        expected: MideaHVACAction | None,
+    ) -> None:
+        """Test hvac_action from power, mode and compressor frequency."""
+        self.device._attributes[DeviceAttributes.power] = power
+        self.device._attributes[DeviceAttributes.mode] = mode
+        self.device._attributes[DeviceAttributes.compressor_frequency] = frequency
+        assert self.device.hvac_action() == expected
+        assert self.device.raw_hvac_action() == expected
+
+    def test_hvac_action_follows_c1_frequency(self) -> None:
+        """Test hvac_action follows the compressor frequency in a C1 reply."""
+        device = self._make_device("22390001", 8)
+        device._attributes[DeviceAttributes.power] = True
+        device._attributes[DeviceAttributes.mode] = 2
+        body = bytearray(15)
+        body[0] = 0xC1
+        body[3] = 0x41
+        body[4] = 47
+        device.process_message(self._response(body))
+        assert device.hvac_action() == MideaHVACAction.COOLING
+        body[4] = 0
+        device.process_message(self._response(body))
+        assert device.hvac_action() == MideaHVACAction.IDLE
+
+    def test_hvac_action_follows_bb_frequency(self) -> None:
+        """Test hvac_action follows the compressor frequency in a BB 0x30 reply."""
+        device = self._make_device("23096633", 1)
+        device._attributes[DeviceAttributes.power] = True
+        device._attributes[DeviceAttributes.mode] = 4
+        outdoor_body = bytearray(24)
+        outdoor_body[:6] = bytearray([0xBB, 0, 0, 0, 0, 0x30])
+        outdoor_body[17] = 47
+        device.process_message(self._response(outdoor_body))
+        assert device.hvac_action() == MideaHVACAction.HEATING
+        outdoor_body[17] = 0
+        device.process_message(self._response(outdoor_body))
+        assert device.hvac_action() == MideaHVACAction.IDLE

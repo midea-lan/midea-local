@@ -49,6 +49,20 @@ def _c1_power_response(energy_data: bytearray) -> bytes:
             150.0,
             id="00000Q16",
         ),
+        pytest.param(
+            "00000Q1B",
+            bytearray.fromhex("000033ca 00000000 00000000 000032"),
+            132.58,
+            5.0,
+            id="00000Q1B",
+        ),
+        pytest.param(
+            "00000Q1F",
+            bytearray.fromhex("0000012c 00000000 00000000 002422"),
+            1.32,
+            242.2,
+            id="00000Q1F",
+        ),
         pytest.param("test_model", _Q11_ENERGY_DATA, 24.56, 5.0, id="default"),
     ],
     indirect=["device"],
@@ -66,3 +80,16 @@ def test_power_analysis_method_exception(
         expected_energy
     )
     assert device.attributes[DeviceAttributes.realtime_power] == expected_power
+
+
+@pytest.mark.parametrize("device", ["00000Q18"], indirect=True)
+def test_energy_counters_unsupported_exception(device: MideaACDevice) -> None:
+    """Test unusable C1 energy counters are not exposed (captured from a 00000Q18)."""
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("01577920 00000000 00000000 000000")),
+    )
+
+    assert DeviceAttributes.total_energy_consumption not in device.attributes
+    assert DeviceAttributes.total_operating_consumption not in device.attributes
+    assert DeviceAttributes.current_energy_consumption not in device.attributes
+    assert device.attributes[DeviceAttributes.realtime_power] == 0.0

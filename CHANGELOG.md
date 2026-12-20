@@ -1,5 +1,105 @@
 # Changelog
 
+## [15.6.0](https://github.com/midea-lan/midea-local/compare/v15.5.0...v15.6.0) (2026-12-13)
+
+
+### Features
+
+* **ac:** send an external follow me temperature ([#1133](https://github.com/midea-lan/midea-local/issues/1133)) ([21a330f](https://github.com/midea-lan/midea-local/commit/21a330f9e53371667035b85b71c2a325cf11d785))
+
+
+### Bug Fixes
+
+* **ac:** cache the power-on from set_target_temperature ([#1134](https://github.com/midea-lan/midea-local/issues/1134)) ([e3b422b](https://github.com/midea-lan/midea-local/commit/e3b422b9b247d336ab7c2018ff8397d221b54122))
+* **ac:** do not expose the unusable 00000Q18 energy counters ([#1130](https://github.com/midea-lan/midea-local/issues/1130)) ([06f95a8](https://github.com/midea-lan/midea-local/commit/06f95a8da8887f7e9532618d3eb2e4feb8b0a242))
+* **ac:** do not read the C0 trailer byte as comfort mode ([#1129](https://github.com/midea-lan/midea-local/issues/1129)) ([350cce0](https://github.com/midea-lan/midea-local/commit/350cce00ac6ae40c29c83c335fe053ab0bfabb0b))
+
+## [15.5.0](https://github.com/midea-lan/midea-local/compare/v15.4.0...v15.5.0) (2026-12-09)
+
+
+### Features
+
+* **ac:** read error code from C0 status byte 16 ([#1114](https://github.com/midea-lan/midea-local/issues/1114)) ([e210717](https://github.com/midea-lan/midea-local/commit/e210717765781764ea63acd288b4784342e4605b))
+
+
+### Bug Fixes
+
+* **a1:** drop tank level for 00000Q1C, which always reports 0 ([#1115](https://github.com/midea-lan/midea-local/issues/1115)) ([07f9460](https://github.com/midea-lan/midea-local/commit/07f94606f3a6e4e5666713c122a175513f34c7b9))
+* **deps:** update dependency anyio to &gt;=4.16.0 ([#1022](https://github.com/midea-lan/midea-local/issues/1022)) ([fa8d840](https://github.com/midea-lan/midea-local/commit/fa8d840be6af11d1bddbd9ec2ef9188b4902cf3e))
+* **deps:** update dependency colorlog to &gt;=6.12.0 ([#1023](https://github.com/midea-lan/midea-local/issues/1023)) ([1d1e6a5](https://github.com/midea-lan/midea-local/commit/1d1e6a5840dd443161b214339596320051748ae8))
+* **deps:** update dependency platformdirs to v4.14.10 ([#1122](https://github.com/midea-lan/midea-local/issues/1122)) ([f22a0ef](https://github.com/midea-lan/midea-local/commit/f22a0efce6c140081e9f3855a06d00d154a09cb4))
+* update AC_EXCEPTIONS to use tuple keys for model and subtype ([#1112](https://github.com/midea-lan/midea-local/issues/1112)) ([c200845](https://github.com/midea-lan/midea-local/commit/c2008455fc42ac38e285f2358ca88b30b25b8c85))
+
+## [15.4.0](https://github.com/midea-lan/midea-local/compare/v15.3.0...v15.4.0) (2026-11-30)
+
+
+### Features
+
+* **a1:** expose error code from status byte 21 ([#1100](https://github.com/midea-lan/midea-local/issues/1100)) ([6c181e2](https://github.com/midea-lan/midea-local/commit/6c181e267710e663ec622d4f7b16d6074a95f350)), closes [#1092](https://github.com/midea-lan/midea-local/issues/1092)
+
+
+### Bug Fixes
+
+* **ac:** keep half-degree step for Fahrenheit target temperature ([#1104](https://github.com/midea-lan/midea-local/issues/1104)) ([047c9a6](https://github.com/midea-lan/midea-local/commit/047c9a6130818f3de78fa7f900fa0b08cab70755))
+* **deps:** update dependency platformdirs to v4.14.9 ([#1101](https://github.com/midea-lan/midea-local/issues/1101)) ([abdec80](https://github.com/midea-lan/midea-local/commit/abdec809243923a4463d34f77b4d38bb5083d5f8))
+
+## [15.3.0](https://github.com/midea-lan/midea-local/compare/v15.2.1...v15.3.0) (2026-11-25)
+
+
+### Features
+
+* **climate:** add hvac_action to climate devices ([#1099](https://github.com/midea-lan/midea-local/issues/1099)) ([4792e0c](https://github.com/midea-lan/midea-local/commit/4792e0c5a440553c6c70f889bdf775408dd52464))
+
+
+### Bug Fixes
+
+* **deps:** update dependency platformdirs to v4.14.8 ([#1088](https://github.com/midea-lan/midea-local/issues/1088)) ([425bba4](https://github.com/midea-lan/midea-local/commit/425bba4a05b74b619d31bf2d8b5a6baf030aa042))
+
+## [15.2.1](https://github.com/midea-lan/midea-local/compare/v15.2.0...v15.2.1) (2026-11-20)
+
+
+### Bug Fixes
+
+* **deps:** update dependency platformdirs to v4.14.7 ([#1082](https://github.com/midea-lan/midea-local/issues/1082)) ([e8f0757](https://github.com/midea-lan/midea-local/commit/e8f0757723b191a5c44f63c788b5bd48683f26fe))
+* **device:** retry late probe replies and match to the pending query ([#1085](https://github.com/midea-lan/midea-local/issues/1085)) ([97c2f00](https://github.com/midea-lan/midea-local/commit/97c2f00bc7e5d57a6548d1f4459103e52225d101))
+
+## [15.2.0](https://github.com/midea-lan/midea-local/compare/v15.1.0...v15.2.0) (2026-11-14)
+
+
+### Features
+
+* **ac:** add follow_me attribute to AC device and message handling ([#1070](https://github.com/midea-lan/midea-local/issues/1070)) ([230e1a3](https://github.com/midea-lan/midea-local/commit/230e1a3713e22db7bbcf24576d1b69d04b55b652))
+
+
+### Bug Fixes
+
+* **ac:** decode 00000Q1B realtime power and energy as binary ([#1054](https://github.com/midea-lan/midea-local/issues/1054)) ([b0418ac](https://github.com/midea-lan/midea-local/commit/b0418ac5505a9333d07e0c7d6e87957cf7e80e48))
+* **ac:** full_dust misreporting in A0 message for 00000Q12 ([#1074](https://github.com/midea-lan/midea-local/issues/1074)) ([d591fc6](https://github.com/midea-lan/midea-local/commit/d591fc631d11ed7deb995066a5fd5a2ba9acc02e)), closes [#1029](https://github.com/midea-lan/midea-local/issues/1029)
+* **c2:** raise a clear error for a set message without a field ([#1069](https://github.com/midea-lan/midea-local/issues/1069)) ([01d56ca](https://github.com/midea-lan/midea-local/commit/01d56ca5229f560e75a50e0dc3652711492670fa))
+* **c3:** do not send a silent command for a wrong value type ([#1068](https://github.com/midea-lan/midea-local/issues/1068)) ([01598f9](https://github.com/midea-lan/midea-local/commit/01598f994b76db9e113d27730e1d261a75aea4da))
+* **cloud:** handle null modelNumber in SmartHome and Midea Air list_appliances ([#1057](https://github.com/midea-lan/midea-local/issues/1057)) ([5a7b642](https://github.com/midea-lan/midea-local/commit/5a7b642d99cee23763aa69349b2b9a5c23b0e0bc))
+* **ed:** drop unreachable leak protection None check ([#1064](https://github.com/midea-lan/midea-local/issues/1064)) ([82f92fd](https://github.com/midea-lan/midea-local/commit/82f92fd637fc2113374278e0f748af497b3dcf31))
+* tower fan 560000AG has 10 speeds ([#1076](https://github.com/midea-lan/midea-local/issues/1076)) ([90f372c](https://github.com/midea-lan/midea-local/commit/90f372c903545299fb0ba7450872d1e2131da1c3)), closes [#1075](https://github.com/midea-lan/midea-local/issues/1075)
+
+## [15.1.0](https://github.com/midea-lan/midea-local/compare/v15.0.0...v15.1.0) (2026-11-09)
+
+
+### Features
+
+* **ac:** retrive temperature step capability from b5_temperature ([#1009](https://github.com/midea-lan/midea-local/issues/1009)) ([f7444fd](https://github.com/midea-lan/midea-local/commit/f7444fd2ee9ce6a44c81e89ee1b7dd6e78d9bee6))
+
+
+### Bug Fixes
+
+* **ac:** decode 00000Q1F realtime power as binary ([#1034](https://github.com/midea-lan/midea-local/issues/1034)) ([b911dc9](https://github.com/midea-lan/midea-local/commit/b911dc930f5557bd1471847fcf46e2f50491926b))
+* **ac:** enable display control from B1 when B5 omits it ([#1037](https://github.com/midea-lan/midea-local/issues/1037)) ([c38af4f](https://github.com/midea-lan/midea-local/commit/c38af4f56b695f89b1e88f457b6018579900e548))
+* **ac:** pick power format from B5 energy_bcd. ([#998](https://github.com/midea-lan/midea-local/issues/998)) ([0ad6178](https://github.com/midea-lan/midea-local/commit/0ad61788a076c21bec35232cc8eb744310448c2d))
+* **b0:** keep seconds in time_remaining ([#1020](https://github.com/midea-lan/midea-local/issues/1020)) ([298b241](https://github.com/midea-lan/midea-local/commit/298b241e14499d3b850263ed0c19b057001a3c92))
+* **c3:** update eco_mode from the ECO query reply ([#1031](https://github.com/midea-lan/midea-local/issues/1031)) ([039f908](https://github.com/midea-lan/midea-local/commit/039f908f64b2920c1798244889f75743fea398c9))
+* **deps:** update dependency platformdirs to v4.14.5 ([#1024](https://github.com/midea-lan/midea-local/issues/1024)) ([9c88728](https://github.com/midea-lan/midea-local/commit/9c88728f7d578b9e6da2be2976071f186ab9560e))
+* **device:** only retry probe queries until the device has answered ([#1032](https://github.com/midea-lan/midea-local/issues/1032)) ([70d4d9f](https://github.com/midea-lan/midea-local/commit/70d4d9f5b571d1e189f6909a6e742188db18a2a8))
+* settable attributes changed before receiving device respose to avoid race conditions ([#1014](https://github.com/midea-lan/midea-local/issues/1014)) ([c188452](https://github.com/midea-lan/midea-local/commit/c1884523c9879335ee9ea59819616a0dc3a11af2))
+
 ## [15.0.0](https://github.com/midea-lan/midea-local/compare/v14.0.0...v15.0.0) (2026-10-29)
 
 
