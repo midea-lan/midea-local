@@ -317,7 +317,7 @@ class MideaCCDevice(MideaClimateDevice):
         """Midea CC device process message."""
         message = MessageCCResponse(msg)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
-        if getattr(message, "is_fe_format", False):
+        if message.is_fe_format:
             self._is_fe_format = True
             _LOGGER.debug("[%s] _is_fe_format option True", self.device_id)
 
