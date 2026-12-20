@@ -19,6 +19,7 @@ from midealocal.devices.c3.message import (
     MessageQueryDisinfect,
     MessageQueryECO,
     MessageQuerySilence,
+    PowerFormats,
 )
 from tests.base_classes.climate_test import DummyHVACMode
 
@@ -31,7 +32,9 @@ class TestMideaC3Device:
     @pytest.fixture(autouse=True)
     def _setup_device(self) -> None:
         """Midea C3 Device setup."""
-        with patch.dict(C3_EXCEPTIONS, {"test_model": {"temperature_step": 1.0}}):
+        with patch.dict(
+            C3_EXCEPTIONS, {("test_model", None): {"temperature_step": 1.0}}
+        ):
             self.device = self._make_device()
 
     def _make_device(self) -> MideaC3Device:
@@ -409,15 +412,25 @@ class TestMideaC3Device:
         [
             pytest.param({}, 0.5, id="default"),
             pytest.param(
-                {"test_model": {"temperature_step": 1.0}},
+                {("test_model", None): {"temperature_step": 1.0}},
                 1.0,
                 id="model_exception",
+            ),
+            pytest.param(
+                {("test_model", 1): {"temperature_step": 1.0}},
+                1.0,
+                id="subtype_exception",
+            ),
+            pytest.param(
+                {("test_model", 2): {"temperature_step": 1.0}},
+                0.5,
+                id="other_subtype",
             ),
         ],
     )
     def test_temperature_step_exception(
         self,
-        exceptions: dict[str, ClimateExceptions],
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
         expected_step: float,
     ) -> None:
         """Test per-model temperature step exceptions."""
@@ -425,6 +438,80 @@ class TestMideaC3Device:
             device = self._make_device()
 
         assert device.temperature_step == expected_step
+
+    @pytest.mark.parametrize(
+        ("exceptions", "expected_power_analysis_method"),
+        [
+            pytest.param({}, PowerFormats.RAW, id="default"),
+            pytest.param(
+                {("test_model", None): {"power_analysis_method": 2}},
+                PowerFormats.POWER_X10,
+                id="model_exception",
+            ),
+            pytest.param(
+                {("test_model", 1): {"power_analysis_method": 2}},
+                PowerFormats.POWER_X10,
+                id="subtype_exception",
+            ),
+            pytest.param(
+                {("test_model", 2): {"power_analysis_method": 2}},
+                PowerFormats.RAW,
+                id="other_subtype",
+            ),
+            pytest.param(
+                {
+                    ("test_model", None): {"power_analysis_method": 3},
+                    ("test_model", 1): {"power_analysis_method": 2},
+                },
+                PowerFormats.POWER_X10,
+                id="subtype_overrides_wildcard",
+            ),
+        ],
+    )
+    def test_power_analysis_method_exception(
+        self,
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
+        expected_power_analysis_method: PowerFormats,
+    ) -> None:
+        """Test per-model power analysis method exceptions."""
+        with patch.dict(C3_EXCEPTIONS, exceptions, clear=True):
+            device = self._make_device()
+
+        assert device._power_analysis_method == expected_power_analysis_method
+
+    @pytest.mark.parametrize(
+        ("exceptions", "expected_power"),
+        [
+            pytest.param({}, 242, id="default_raw"),
+            pytest.param(
+                {
+                    ("test_model", None): {
+                        "power_analysis_method": PowerFormats.POWER_X10
+                    }
+                },
+                2420,
+                id="power_x10",
+            ),
+        ],
+    )
+    def test_process_unitpara_uses_power_analysis_method(
+        self,
+        exceptions: dict[tuple[str, int | None], ClimateExceptions],
+        expected_power: int,
+    ) -> None:
+        """Test process_message applies the device's power_analysis_method."""
+        body = bytearray(92)
+        body[0] = 0x10
+        body[83] = 0
+        body[84] = 242
+        header = bytearray([0xAA, 0, 0xC3, 0, 0, 0, 0, 0, 0, 0x03])
+        header[1] = len(header) + len(body) - 1
+        frame = bytes(header + body)
+        with patch.dict(C3_EXCEPTIONS, exceptions, clear=True):
+            device = self._make_device()
+            device.process_message(frame)
+
+        assert device.attributes[DeviceAttributes.instant_power0] == expected_power
 
     def test_hvac_modes(self) -> None:
         """Test hvac_modes lists every generic HVAC mode name."""

@@ -27,6 +27,7 @@ from .message import (
     MessageSetDisinfect,
     MessageSetECO,
     MessageSetSilent,
+    PowerFormats,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -173,9 +174,17 @@ class MideaC3Device(MideaClimateDevice):
                 DeviceAttributes.error_code: 0,
             },
         )
-        self._temperature_step: float = C3_EXCEPTIONS.get(str(self.model), {}).get(
+        self._exceptions = C3_EXCEPTIONS.get(
+            (str(self.model), self.subtype),
+            C3_EXCEPTIONS.get((str(self.model), None), {}),
+        )
+        self._temperature_step: float = self._exceptions.get(
             "temperature_step",
             TEMPERATURE_STEP_HALF,
+        )
+        self._power_analysis_method: int = self._exceptions.get(
+            "power_analysis_method",
+            PowerFormats.RAW,
         )
         self._settable_attributes.extend(
             [
@@ -318,7 +327,7 @@ class MideaC3Device(MideaClimateDevice):
 
     def process_message(self, msg: bytes) -> dict[str, Any]:
         """Midea C3 device process message."""
-        message = MessageC3Response(msg)
+        message = MessageC3Response(msg, self._power_analysis_method)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
         new_status = self.update_attributes_from_message(message)
         if "zone_temp_type" in new_status:
