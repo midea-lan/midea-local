@@ -518,6 +518,8 @@ class TestMessageC3Response:
         assert response.fg_capacity_need == 9
         assert hasattr(response, "temp_t4")
         assert response.temp_t4 == 30
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == 30.0
         assert hasattr(response, "temp_tw_in")
         assert response.temp_tw_in == 40
         assert hasattr(response, "temp_tw_out")
@@ -548,6 +550,27 @@ class TestMessageC3Response:
         assert response.instant_renew_power0 == 120 * power_mult
         assert hasattr(response, "total_renew_power0")
         assert response.total_renew_power0 == 300 / energy_div
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param(13, 13.0, id="positive"),
+            pytest.param(0xF6, -10.0, id="negative"),
+        ],
+    )
+    def test_message_unitpara_outdoor_temperature(
+        self,
+        raw: int,
+        expected: float,
+    ) -> None:
+        """Test outdoor temperature is read as a signed t4 byte."""
+        self.header[-1] = MessageType.query
+        body = bytearray(92)  # body type + 90 data bytes + CRC
+        body[0] = ListTypes.X10
+        body[8] = raw  # temp_t4
+        response = MessageC3Response(bytes(self.header + body))
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == expected
 
     def test_message_unitpara_short_response(self) -> None:
         """Test short 86-data-byte UNITPARA response decodes without IndexError."""

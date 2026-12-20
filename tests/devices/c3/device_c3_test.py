@@ -513,6 +513,19 @@ class TestMideaC3Device:
 
         assert device.attributes[DeviceAttributes.instant_power0] == expected_power
 
+    def test_process_unitpara_outdoor_temperature(self) -> None:
+        """Test the polled UNITPARA reply sets the outdoor temperature."""
+        assert self.device.attributes[DeviceAttributes.outdoor_temperature] is None
+        body = bytearray(92)
+        body[0] = 0x10
+        body[8] = 13  # temp_t4
+        header = bytearray([0xAA, 0, 0xC3, 0, 0, 0, 0, 0, 0, 0x03])
+        header[1] = len(header) + len(body) - 1
+        status = self.device.process_message(bytes(header + body))
+
+        assert status[DeviceAttributes.outdoor_temperature.value] == 13.0
+        assert self.device.attributes[DeviceAttributes.outdoor_temperature] == 13.0
+
     def test_hvac_modes(self) -> None:
         """Test hvac_modes lists every generic HVAC mode name."""
         assert self.device.raw_hvac_modes == ["off", "auto", "cool", "heat"]

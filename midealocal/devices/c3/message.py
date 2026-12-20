@@ -473,6 +473,12 @@ class C3UnitParaBody(MessageBody):
                 IntParser("fg_capacity_need", 6),
                 IntParser("temp_t3", 7),
                 IntParser("temp_t4", 8),
+                # Same t4 byte as the 0x04 push, polled so it's set at setup.
+                FloatParser(
+                    "outdoor_temperature",
+                    8,
+                    transform_func=lambda x: x - 256 if x > TEMP_NEG_VALUE else x,
+                ),
                 IntParser("temp_tp", 9),
                 IntParser("temp_tw_in", 10),
                 IntParser("temp_tw_out", 11),
