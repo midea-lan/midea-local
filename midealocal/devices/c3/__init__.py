@@ -13,6 +13,7 @@ from midealocal.base_classes.climate import (
 from midealocal.const import DeviceType
 from midealocal.const.climate_exceptions import C3_EXCEPTIONS
 from midealocal.device import MideaDeviceInitKwargs
+from midealocal.message import MessageType
 
 from .message import (
     MODE_TO_WIRE,
@@ -137,10 +138,15 @@ class MideaC3Device(MideaClimateDevice):
         **kwargs: Unpack[MideaDeviceInitKwargs],
     ) -> None:
         """Initialize Midea C3 device."""
+        self._quintuple_protocol = str(kwargs["model"]) == QUINTUPLE_MODEL
+        self._quintuple_ready = False
+        self._quintuple_status_seen = False
         super().__init__(
             device_type=DeviceType.C3,
             **kwargs,
-            attributes={
+            attributes=self._quintuple_attributes()
+            if self._quintuple_protocol
+            else {
                 DeviceAttributes.zone1_power: False,
                 DeviceAttributes.zone2_power: False,
                 DeviceAttributes.dhw_power: False,
@@ -187,42 +193,6 @@ class MideaC3Device(MideaClimateDevice):
                 DeviceAttributes.error_code: 0,
             },
         )
-        self._quintuple_protocol = str(self.model) == QUINTUPLE_MODEL
-        self._quintuple_ready = False
-        if self._quintuple_protocol:
-            for attribute in DeviceAttributes:
-                self._attributes.setdefault(attribute, None)
-            # These use separate native tables, outside this basic-control port.
-            for attribute in (
-                DeviceAttributes.silent_mode,
-                DeviceAttributes.silent_level,
-                DeviceAttributes.eco_mode,
-                DeviceAttributes.disinfect,
-            ):
-                self._attributes.pop(attribute, None)
-            for attribute in (
-                DeviceAttributes.room_target_temp,
-                DeviceAttributes.room_temp_min,
-                DeviceAttributes.room_temp_max,
-                DeviceAttributes.dhw_temp_min,
-                DeviceAttributes.dhw_temp_max,
-                DeviceAttributes.dhw_target_temp,
-                DeviceAttributes.mode,
-                DeviceAttributes.mode_auto,
-            ):
-                self._attributes[attribute] = None
-            for attribute in (
-                DeviceAttributes.zone_temp_type,
-                DeviceAttributes.zone_target_temp,
-                DeviceAttributes.zone_heating_temp_min,
-                DeviceAttributes.zone_heating_temp_max,
-                DeviceAttributes.zone_cooling_temp_min,
-                DeviceAttributes.zone_cooling_temp_max,
-                DeviceAttributes.target_temperature,
-                DeviceAttributes.temperature_min,
-                DeviceAttributes.temperature_max,
-            ):
-                self._attributes[attribute] = [None, None]
         self._temperature_step: float = C3_EXCEPTIONS.get(str(self.model), {}).get(
             "temperature_step",
             TEMPERATURE_STEP_HALF,
@@ -237,12 +207,48 @@ class MideaC3Device(MideaClimateDevice):
                 DeviceAttributes.tbh,
                 DeviceAttributes.fast_dhw,
                 DeviceAttributes.dhw_target_temp,
-                DeviceAttributes.eco_mode,
-                DeviceAttributes.disinfect,
-                DeviceAttributes.silent_mode,
-                DeviceAttributes.silent_level,
             ]
         )
+        if not self._quintuple_protocol:
+            self._settable_attributes.extend(
+                [
+                    DeviceAttributes.eco_mode,
+                    DeviceAttributes.disinfect,
+                    DeviceAttributes.silent_mode,
+                    DeviceAttributes.silent_level,
+                ]
+            )
+
+    @staticmethod
+    def _quintuple_attributes() -> dict[str, Any]:
+        """Start with unknown readings until 0x2010 supplies the actual limits.
+
+        Sparse replies may omit either zone. Legacy defaults would make an
+        unreported temperature range look like a controller-approved range.
+        """
+        zones = {
+            DeviceAttributes.zone_temp_type,
+            DeviceAttributes.zone_target_temp,
+            DeviceAttributes.zone_heating_temp_min,
+            DeviceAttributes.zone_heating_temp_max,
+            DeviceAttributes.zone_cooling_temp_min,
+            DeviceAttributes.zone_cooling_temp_max,
+            DeviceAttributes.target_temperature,
+            DeviceAttributes.temperature_min,
+            DeviceAttributes.temperature_max,
+        }
+        # These features require separate tables outside basic status.
+        unsupported = {
+            DeviceAttributes.silent_mode,
+            DeviceAttributes.silent_level,
+            DeviceAttributes.eco_mode,
+            DeviceAttributes.disinfect,
+        }
+        return {
+            attr: [None, None] if attr in zones else None
+            for attr in DeviceAttributes
+            if attr not in unsupported
+        }
 
     @property
     @override
@@ -374,7 +380,9 @@ class MideaC3Device(MideaClimateDevice):
 
     def process_message(self, msg: bytes) -> dict[str, Any]:
         """Midea C3 device process message."""
-        message = MessageC3Response(msg, model=str(self.model))
+        message = MessageC3Response(msg)
+        if message.used_subprotocol != self._quintuple_protocol:
+            return {}
         if self._quintuple_protocol:
             self._merge_quintuple_status(message)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
@@ -388,8 +396,13 @@ class MideaC3Device(MideaClimateDevice):
                     self._valid_quintuple_limits(*self._quintuple_limits(zone))
                     for zone in zones
                 )
-            if new_status:
-                self._refresh_quintuple_targets(new_status)
+                if self._quintuple_ready or message.message_type in (
+                    MessageType.query,
+                    MessageType.notify1,
+                ):
+                    self._quintuple_status_seen = True
+                if new_status:
+                    self._refresh_quintuple_targets(new_status)
             return new_status
         if "zone_temp_type" in new_status:
             for zone in [0, 1]:
@@ -560,16 +573,29 @@ class MideaC3Device(MideaClimateDevice):
             )
             for attr, value in (
                 (water_attr, bool(attributes[power_attr] and water)),
-                (room_attr, bool(attributes[power_attr] and not water)),
+                (room_attr, bool(attributes[power_attr] and water is False)),
             ):
                 attributes[attr] = value
                 status[attr.value] = value
 
     def _send_quintuple(self, values: dict[BasicTag, bool | float | int]) -> None:
         """Send a sparse control only after receiving this controller's status."""
-        # Readiness also requires valid controller-reported limits for every
-        # configured zone. Never authorize a write from constructor defaults.
-        if not self._quintuple_ready:
+        # A missing temperature limit must not prevent switching off.
+        switching_off = all(
+            tag
+            in (
+                BasicTag.ZONE1_POWER,
+                BasicTag.ZONE2_POWER,
+                BasicTag.DHW_POWER,
+                BasicTag.TANK_BOOSTER,
+                BasicTag.FAST_DHW,
+            )
+            and value is False
+            for tag, value in values.items()
+        )
+        if not self._quintuple_ready and not (
+            self._quintuple_status_seen and switching_off
+        ):
             raise ValueError(
                 "Wait for first 0x2010 status before controlling this heat pump",
             )
@@ -637,7 +663,7 @@ class MideaC3Device(MideaClimateDevice):
         """Midea C3 device set attribute."""
         if self._quintuple_protocol:
             self._set_quintuple_attribute(attr, value)
-            return
+            return True
         message: (
             MessageSet | MessageSetECO | MessageSetSilent | MessageSetDisinfect | None
         ) = None

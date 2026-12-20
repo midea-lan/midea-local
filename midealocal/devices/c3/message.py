@@ -1,5 +1,6 @@
 """Midea local C3 message."""
 
+from collections.abc import Callable
 from enum import IntEnum
 from functools import partial
 from math import isfinite
@@ -22,7 +23,7 @@ ENERGY_SCALE = 100
 # Native table protocol source (vendor Lua 0.0.27):
 # https://github.com/wuwentao/midea-lua/blob/f47f06e59d96a82a784c949fbb86c7f31ff839aa/lua/0xC3/T_0000_C3_10004830_2025112601.lua
 # The Lua filename identifies product 10004830, while the controller reports
-# model 17100007. Keep the decoder model-scoped because this table layout is
+# model 17100007. Keep device selection model-scoped because this table layout is
 # verified only for model 17100007.
 QUINTUPLE_MODEL = "17100007"
 BASIC_TABLE = 0x2010
@@ -44,15 +45,6 @@ ERROR_CODE_TAG = 42
 WATTS_PER_ENERGY_UNIT = 10
 ENERGY_SIZES = (1, 4, 2, 2, 2) + (4,) * 31
 MIN_ENERGY_LENGTH = ENVELOPE_LENGTH + sum(ENERGY_SIZES[:12])
-QUINTUPLE_ENERGY_FIELDS = {
-    2: "current_unit_capacity",
-    3: "instant_renew_power0",
-    4: "instant_power0",
-    6: "total_produced_energy",
-    9: "total_energy_consumption",
-}
-QUINTUPLE_ENERGY_ATTRIBUTES = frozenset(QUINTUPLE_ENERGY_FIELDS.values())
-WATT_TAGS = frozenset((3, 4))
 
 
 class BasicTag(IntEnum):
@@ -156,45 +148,6 @@ BASIC_SIZES = (
     1,
 )
 MIN_SEQUENTIAL_LENGTH = ENVELOPE_LENGTH + sum(BASIC_SIZES[:53])
-BOOLEAN_FIELDS = {
-    0: "zone1_power",
-    1: "zone2_power",
-    2: "dhw_power",
-    8: "zone1_curve",
-    9: "zone2_curve",
-    10: "tbh",
-    11: "fast_dhw",
-    12: "remote_onoff",
-    13: "silent_mode",
-    14: "heat",
-    15: "cool",
-    16: "dhw",
-    17: "double_zone",
-    20: "room_thermal_support",
-    21: "room_thermal_state",
-    22: "time_set",
-    24: "holiday_on",
-    25: "eco_mode",
-    44: "tbh_control",
-    47: "sys_energy_ana_en",
-    48: "hmi_energy_ana_set_en",
-}
-TEMPERATURE_FIELDS = {
-    6: "room_target_temp",
-    7: "dhw_target_temp",
-    37: "room_temp_max",
-    38: "room_temp_min",
-    39: "dhw_temp_max",
-    40: "dhw_temp_min",
-    41: "tank_actual_temperature",
-    52: "outdoor_temperature",
-}
-TEMPERATURE_LIMIT_FIELDS = frozenset(
-    ("room_temp_max", "room_temp_min", "dhw_temp_max", "dhw_temp_min"),
-)
-TEMPERATURE_SENSOR_FIELDS = frozenset(
-    ("tank_actual_temperature", "outdoor_temperature", "temp_t4"),
-)
 ARRAY_FIELDS = {
     "zone_target_temp": (4, 5),
     "zone_heating_temp_max": (29, 33),
@@ -203,13 +156,6 @@ ARRAY_FIELDS = {
     "zone_cooling_temp_min": (32, 36),
 }
 ZONE_TEMP_TYPE_TAGS = (18, 19)
-STATUS_TEMPERATURE_ATTRIBUTES = {
-    4: ("zone1_temp_set", "idu_t1s1"),
-    5: ("zone2_temp_set",),
-    6: ("tas",),
-    7: ("t5s",),
-    52: ("temp_t4",),
-}
 
 
 def _envelope(table: int, format_code: int) -> bytearray:
@@ -290,7 +236,7 @@ class MessageSet2010(MessageRequest):
                     )
                 data = bytes((int(value),))
             self._encoded.extend(
-                int(tag).to_bytes(2, "big") + bytes((len(data),)) + data,
+                C3TableBody.pack(tag, data),
             )
 
     @property
@@ -298,41 +244,75 @@ class MessageSet2010(MessageRequest):
         return self._encoded
 
 
-def _read_fields(
-    body: bytearray,
-    sizes: tuple[int, ...] = BASIC_SIZES,
-    minimum_length: int = MIN_SEQUENTIAL_LENGTH,
-) -> dict[int, tuple[int, int]]:
-    """Locate complete table fields; reject malformed TLVs atomically."""
-    if len(body) < ENVELOPE_LENGTH:
-        return {}
-    values = {}
-    offset = ENVELOPE_LENGTH
-    if body[FORMAT_OFFSET] == TLV_FORMAT:
-        while offset < len(body):
-            if offset + TLV_HEADER_LENGTH > len(body):
-                return {}
-            tag = IntParser(
-                "tag", offset, length_in_bytes=2, first_upper=True
-            ).get_value(body)
-            size = body[offset + 2]
-            offset += TLV_HEADER_LENGTH
-            if offset + size > len(body):
-                return {}
-            if tag < len(sizes):
-                if size != sizes[tag]:
-                    return {}
-                values[tag] = (offset, size)
-            offset += size
-    elif body[FORMAT_OFFSET] == 0:
-        if len(body) < minimum_length:
+class C3TableBody(MessageBody):
+    """C3 X00 equivalent of AC NewProtocolMessageBody.
+
+    C3 uses big-endian tags after a table envelope, without AC's field count.
+    Sequential and TLV replies share the same field definitions.
+    """
+
+    @staticmethod
+    def pack(tag: int, data: bytes) -> bytes:
+        """Encode a single big-endian C3 property."""
+        return tag.to_bytes(2, "big") + bytes((len(data),)) + data
+
+    @staticmethod
+    def parse(
+        body: bytearray,
+        sizes: tuple[int, ...] = BASIC_SIZES,
+        minimum_length: int = MIN_SEQUENTIAL_LENGTH,
+    ) -> dict[int, tuple[int, int]]:
+        """Locate complete table fields; reject malformed TLVs atomically."""
+        if len(body) < ENVELOPE_LENGTH:
             return {}
-        for tag, size in enumerate(sizes):
-            if offset + size > len(body):
-                break
-            values[tag] = (offset, size)
-            offset += size
-    return values
+        values = {}
+        offset = ENVELOPE_LENGTH
+        if body[FORMAT_OFFSET] == TLV_FORMAT:
+            while offset < len(body):
+                if offset + TLV_HEADER_LENGTH > len(body):
+                    return {}
+                tag = int.from_bytes(body[offset : offset + 2], "big")
+                size = body[offset + 2]
+                offset += TLV_HEADER_LENGTH
+                if offset + size > len(body):
+                    return {}
+                if tag < len(sizes):
+                    if size != sizes[tag]:
+                        return {}
+                    values[tag] = (offset, size)
+                offset += size
+        elif body[FORMAT_OFFSET] == 0:
+            if len(body) < minimum_length:
+                return {}
+            for tag, size in enumerate(sizes):
+                if offset + size > len(body):
+                    break
+                values[tag] = (offset, size)
+                offset += size
+        return values
+
+    @staticmethod
+    def add_field(
+        body: bytearray,
+        fields: dict[int, tuple[int, int]],
+        parsers: list[ValueParser],
+        tag: int,
+        name: str,
+        decode: Callable[[bytearray], object],
+        *,
+        target: bool = False,
+    ) -> None:
+        """Register a present field, preserving targets on invalid readings."""
+        if tag not in fields:
+            return
+        offset, width = fields[tag]
+        if target and body[offset : offset + width] == INVALID_TEMPERATURE.to_bytes(
+            2, "big"
+        ):
+            return
+        parsers.append(
+            FunctionParser(name, offset, decode, None, length_in_bytes=width)
+        )
 
 
 def _temperature(raw: bytes | bytearray) -> float | None:
@@ -387,9 +367,10 @@ def _error_description(raw: bytearray) -> str | None:
     )
 
 
-def _basic_arrays(body: bytearray) -> dict[str, dict[int, float | bool | None]]:
+def _basic_arrays(
+    fields: dict[int, tuple[int, int]], body: bytearray
+) -> dict[str, dict[int, float | bool | None]]:
     """Decode only present array members, preserving explicit invalid limits."""
-    fields = _read_fields(body)
     arrays: dict[str, dict[int, float | bool | None]] = {}
     for name, tags in ARRAY_FIELDS.items():
         changes: dict[int, float | bool | None] = {}
@@ -413,7 +394,7 @@ def _basic_arrays(body: bytearray) -> dict[str, dict[int, float | bool | None]]:
     return arrays
 
 
-class C3QuintupleEnergyBody(MessageBody):
+class C3QuintupleEnergyBody(C3TableBody):
     """Decode 0x2F12 energy using the vendor's 0.01 kW/kWh scale."""
 
     quintuple_energy: bool
@@ -425,25 +406,19 @@ class C3QuintupleEnergyBody(MessageBody):
 
     def __init__(self, body: bytearray) -> None:
         """Expose complete energy fields through the shared body parsers."""
-        fields = _read_fields(body, ENERGY_SIZES, MIN_ENERGY_LENGTH)
+        fields = self.parse(body, ENERGY_SIZES, MIN_ENERGY_LENGTH)
         self.quintuple_energy = bool(fields)
         parsers: list[ValueParser] = []
-        for tag, name in QUINTUPLE_ENERGY_FIELDS.items():
-            if tag in fields:
-                offset, width = fields[tag]
-                parsers.append(
-                    FunctionParser(
-                        name,
-                        offset,
-                        partial(_energy, watts=tag in WATT_TAGS),
-                        None,
-                        length_in_bytes=width,
-                    ),
-                )
+        add = partial(self.add_field, body, fields, parsers)
+        add(2, "current_unit_capacity", partial(_energy, watts=False))
+        add(3, "instant_renew_power0", partial(_energy, watts=True))
+        add(4, "instant_power0", partial(_energy, watts=True))
+        add(6, "total_produced_energy", partial(_energy, watts=False))
+        add(9, "total_energy_consumption", partial(_energy, watts=False))
         super().__init__(body, parsers)
 
 
-class C3QuintupleBasicBody(MessageBody):
+class C3QuintupleBasicBody(C3TableBody):
     """Decode sequential status and sparse control acknowledgements."""
 
     quintuple_basic: bool
@@ -454,65 +429,57 @@ class C3QuintupleBasicBody(MessageBody):
 
     def __init__(self, body: bytearray) -> None:
         """Register only present fields, leaving absent targets untouched."""
-        fields = _read_fields(body)
+        fields = self.parse(body)
         self.quintuple_basic = bool(fields)
         parsers: list[ValueParser] = [
             FunctionParser(
-                "quintuple_arrays", 0, _basic_arrays, {}, length_in_bytes=len(body)
+                "quintuple_arrays",
+                0,
+                partial(_basic_arrays, fields),
+                {},
+                length_in_bytes=len(body),
             ),
         ]
-        for tag, name in BOOLEAN_FIELDS.items():
-            if tag in fields:
-                offset, width = fields[tag]
-                parsers.append(
-                    FunctionParser(name, offset, _on_off, None, length_in_bytes=width)
-                )
-        for tag, name in TEMPERATURE_FIELDS.items():
-            if tag in fields:
-                offset, width = fields[tag]
-                if (
-                    body[offset : offset + width]
-                    != INVALID_TEMPERATURE.to_bytes(width, "big")
-                    or name in TEMPERATURE_LIMIT_FIELDS
-                    or name in TEMPERATURE_SENSOR_FIELDS
-                ):
-                    parsers.append(
-                        FunctionParser(
-                            name, offset, _temperature, None, length_in_bytes=width
-                        )
-                    )
-        for tag, name, decoder in (
-            (BasicTag.MODE, "mode", _mode),
-            (AUTO_MODE_TAG, "mode_auto", _actual_mode),
-            (ERROR_CODE_TAG, "error_code", _error_code),
-        ):
-            if tag in fields:
-                offset, width = fields[tag]
-                parsers.append(
-                    FunctionParser(name, offset, decoder, None, length_in_bytes=width)
-                )
-        if ERROR_CODE_TAG in fields:
-            offset, width = fields[ERROR_CODE_TAG]
-            parsers.append(
-                FunctionParser(
-                    "error_code_description",
-                    offset,
-                    _error_description,
-                    None,
-                    length_in_bytes=width,
-                )
-            )
-        for tag, names in STATUS_TEMPERATURE_ATTRIBUTES.items():
-            if tag not in fields:
-                continue
-            offset, width = fields[tag]
-            parsers.extend(
-                FunctionParser(name, offset, _temperature, None, length_in_bytes=width)
-                for name in names
-                if body[offset : offset + width]
-                != INVALID_TEMPERATURE.to_bytes(width, "big")
-                or name in TEMPERATURE_SENSOR_FIELDS
-            )
+        add = partial(self.add_field, body, fields, parsers)
+        add(0, "zone1_power", _on_off)
+        add(1, "zone2_power", _on_off)
+        add(2, "dhw_power", _on_off)
+        add(BasicTag.MODE, "mode", _mode)
+        add(4, "idu_t1s1", _temperature, target=True)
+        add(4, "zone1_temp_set", _temperature, target=True)
+        add(5, "zone2_temp_set", _temperature, target=True)
+        add(6, "room_target_temp", _temperature, target=True)
+        add(6, "tas", _temperature, target=True)
+        add(7, "dhw_target_temp", _temperature, target=True)
+        add(7, "t5s", _temperature, target=True)
+        add(8, "zone1_curve", _on_off)
+        add(9, "zone2_curve", _on_off)
+        add(10, "tbh", _on_off)
+        add(11, "fast_dhw", _on_off)
+        add(12, "remote_onoff", _on_off)
+        add(13, "silent_mode", _on_off)
+        add(14, "heat", _on_off)
+        add(15, "cool", _on_off)
+        add(16, "dhw", _on_off)
+        add(17, "double_zone", _on_off)
+        add(20, "room_thermal_support", _on_off)
+        add(21, "room_thermal_state", _on_off)
+        add(22, "time_set", _on_off)
+        add(24, "holiday_on", _on_off)
+        add(25, "eco_mode", _on_off)
+        add(AUTO_MODE_TAG, "mode_auto", _actual_mode)
+        add(37, "room_temp_max", _temperature)
+        add(38, "room_temp_min", _temperature)
+        add(39, "dhw_temp_max", _temperature)
+        add(40, "dhw_temp_min", _temperature)
+        add(41, "tank_actual_temperature", _temperature)
+        add(ERROR_CODE_TAG, "error_code", _error_code)
+        add(ERROR_CODE_TAG, "error_code_description", _error_description)
+        add(44, "tbh_control", _on_off)
+        add(47, "sys_energy_ana_en", _on_off)
+        add(48, "hmi_energy_ana_set_en", _on_off)
+        add(52, "outdoor_temperature", _temperature)
+        add(52, "temp_t4", _temperature)
         super().__init__(body, parsers)
 
 
@@ -520,14 +487,6 @@ TELEMETRY_TABLE = 0x2F10
 SIGNED_TEMPERATURE_MODULUS = 0x10000
 TEMPERATURE_SIGN_BIT = 0x8000
 TEMPERATURE_VALUE_MASK = 0x7FFF
-TELEMETRY_TEMPERATURES = {
-    "outdoor_temperature": 15,
-    "temp_tw_in": 19,
-    "temp_tw_out": 21,
-    "temp_t1": 27,
-    "temp_tw2": 29,
-    "temp_ta": 37,
-}
 
 
 class MessageQueryTelemetry(MessageQuery2010):
@@ -554,18 +513,22 @@ class C3NativeTelemetryBody(MessageBody):
     def __init__(self, body: bytearray) -> None:
         """Register complete optional fields instead of accepting parser defaults."""
         parsers: list[ValueParser] = []
-        if len(body) >= ENVELOPE_LENGTH and body[FORMAT_OFFSET] == 0:
-            for name, offset in TELEMETRY_TEMPERATURES.items():
-                if len(body) >= offset + 2:
-                    parsers.append(
-                        FunctionParser(
-                            name,
-                            offset,
-                            _telemetry_temperature,
-                            None,
-                            length_in_bytes=2,
-                        )
+
+        def temperature(name: str, offset: int) -> None:
+            if len(body) >= offset + 2:
+                parsers.append(
+                    FunctionParser(
+                        name, offset, _telemetry_temperature, None, length_in_bytes=2
                     )
+                )
+
+        if len(body) >= ENVELOPE_LENGTH and body[FORMAT_OFFSET] == 0:
+            temperature("outdoor_temperature", 15)
+            temperature("temp_tw_in", 19)
+            temperature("temp_tw_out", 21)
+            temperature("temp_t1", 27)
+            temperature("temp_tw2", 29)
+            temperature("temp_ta", 37)
         super().__init__(body, parsers)
 
 
@@ -1069,30 +1032,28 @@ class MessageC3Response(MessageResponse):
     quintuple_arrays: dict[str, dict[int, float | bool | None]]
     quintuple_energy: bool
 
-    def __init__(self, message: bytes, model: str | None = None) -> None:
+    def __init__(self, message: bytes) -> None:
         """Initialize C3 message response."""
         super().__init__(bytearray(message))
         body = super().body
-        if model == QUINTUPLE_MODEL:
-            if self.body_type == ListTypes.X00 and self.message_type in (
-                MessageType.query,
-                MessageType.set,
-                MessageType.notify1,
-            ):
-                table = int.from_bytes(body[1:3], "big")
-                if table == BASIC_TABLE:
-                    self.set_body(C3QuintupleBasicBody(body))
-                elif table == ENERGY_TABLE and self.message_type != MessageType.set:
-                    self.set_body(C3QuintupleEnergyBody(body))
-                elif table == TELEMETRY_TABLE:
-                    self.set_body(C3NativeTelemetryBody(body))
-            self.set_attr()
-            return
-        if (
+        self.used_subprotocol = self.body_type == ListTypes.X00
+        if self.used_subprotocol and self.message_type in (
+            MessageType.query,
+            MessageType.set,
+            MessageType.notify1,
+        ):
+            table = int.from_bytes(body[1:3], "big")
+            if table == BASIC_TABLE:
+                self.set_body(C3QuintupleBasicBody(body))
+            elif table == ENERGY_TABLE and self.message_type != MessageType.set:
+                self.set_body(C3QuintupleEnergyBody(body))
+            elif table == TELEMETRY_TABLE:
+                self.set_body(C3NativeTelemetryBody(body))
+        elif (
             self.message_type
             in [MessageType.set, MessageType.notify1, MessageType.query]
             and self.body_type == ListTypes.X01
-        ) or self.message_type == MessageType.notify2:
+        ) or (self.message_type == MessageType.notify2 and not self.used_subprotocol):
             self.set_body(C3BasicBody(super().body, data_offset=1))
         elif (
             self.message_type == MessageType.notify1 and self.body_type == ListTypes.X04

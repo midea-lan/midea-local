@@ -524,7 +524,7 @@ QUERY_REPLY = bytes.fromhex(
 )
 
 
-def device() -> MideaC3Device:
+def device(model: str = "17100007") -> MideaC3Device:
     """Create an offline controller with no real credentials or connection."""
     return MideaC3Device(
         name="Test",
@@ -534,7 +534,7 @@ def device() -> MideaC3Device:
         token="AA",
         key="BB",
         device_protocol=ProtocolVersion.V1,
-        model="17100007",
+        model=model,
         subtype=195,
     )
 
@@ -637,7 +637,7 @@ class TestC3Native17100007:
 
     def test_real_query_reply(self) -> None:
         """A synchronous query now exposes the actual controller state."""
-        response = MessageC3Response(QUERY_REPLY, model="17100007")
+        response = MessageC3Response(QUERY_REPLY)
         assert response.zone1_power is True
         assert response.zone2_power is None  # ff means invalid, not false.
         assert response.dhw_power is True
@@ -661,6 +661,36 @@ class TestC3Native17100007:
         assert d.attributes[A.zone1_water_temp_mode] is True
         assert d.attributes[A.zone1_room_temp_mode] is False
         assert d._quintuple_ready is True
+
+    def test_unreported_zone_has_no_target(self) -> None:
+        """Display fallback bounds without ever using them to authorize writes."""
+        d = device()
+        assert d.target_temperature(0) is None
+        assert d.min_temperature(0) == 5
+        assert d.max_temperature(0) == 60
+        d.process_message(QUERY_REPLY)
+        assert d.target_temperature(1) is None
+        assert d.target_temperature(0) == 33
+
+    def test_sparse_ack_cannot_authorize_shutdown(self) -> None:
+        """A set acknowledgement alone is not a controller status report."""
+        d = device()
+        d.process_message(frame(bytes.fromhex("002010ffffffff01ffff00000101")))
+        with pytest.raises(ValueError, match="first 0x2010"):
+            d.turn_off(0)
+
+    def test_shutdown_after_losing_mode(self) -> None:
+        """Power-off stays available even after the controller loses its mode."""
+        d = device()
+        d.process_message(QUERY_REPLY)
+        d.process_message(frame(bytes.fromhex("002010ffffffff01ffff000301ff")))
+        with patch.object(d, "build_send") as send:
+            d.set_raw_hvac_mode("off", 0)
+            send.assert_called_once()
+            assert (
+                send.call_args.args[0].serialize()
+                == MessageSet2010({BasicTag.ZONE1_POWER: False}).serialize()
+            )
 
     def test_controls_wait_for_status(self) -> None:
         """Wait for status before selecting a temperature control field."""
@@ -740,6 +770,34 @@ class TestC3Native17100007:
                     {BasicTag.ZONE2_TEMPERATURE: 34, BasicTag.ZONE2_POWER: False},
                 ).serialize()
             )
+
+    @pytest.mark.parametrize(
+        ("attr", "tag"),
+        [
+            (A.zone1_power, BasicTag.ZONE1_POWER),
+            (A.dhw_power, BasicTag.DHW_POWER),
+            (A.tbh, BasicTag.TANK_BOOSTER),
+            (A.fast_dhw, BasicTag.FAST_DHW),
+        ],
+    )
+    def test_off_with_missing_limits(self, attr: A, tag: BasicTag) -> None:
+        """Reject uninitialized writes but allow shutdown with unavailable limits."""
+        d = device()
+        with patch.object(d, "build_send") as send:
+            with pytest.raises(ValueError, match="first 0x2010"):
+                d.set_attribute(attr, False)
+            d.process_message(full_status({29: b"\x7f\xff"}))
+            d.set_attribute(attr, False)
+            send.assert_called_once()
+            assert (
+                send.call_args.args[0].serialize()
+                == MessageSet2010({tag: False}).serialize()
+            )
+            assert d.attributes[attr] is False
+            with pytest.raises(ValueError, match="first 0x2010"):
+                d.set_attribute(attr, True)
+            assert d.attributes[attr] is False
+            send.assert_called_once()
 
     def test_sparse_ack_preserves_other_zone_and_refreshes_target(self) -> None:
         """A one-field reply must not reset other zones or power flags."""
@@ -1057,7 +1115,7 @@ class TestC3Native17100007:
         """Live reply gives kW heat, watts electricity and kWh totals."""
         packet = bytearray(ENERGY_REPLY)
         packet[9] = kind
-        response = MessageC3Response(bytes(packet), model="17100007")
+        response = MessageC3Response(bytes(packet))
         assert response.quintuple_energy is True
         for name, value in EXPECTED.items():
             assert getattr(response, name) == value
@@ -1099,8 +1157,7 @@ class TestC3Native17100007:
     )
     def test_energy_dispatch_is_restricted(self, model: str, kind: MessageType) -> None:
         """Never reinterpret other models or control acknowledgements as energy."""
-        response = MessageC3Response(frame(ENERGY_REPLY[10:-1], kind), model=model)
-        assert not hasattr(response, "quintuple_energy")
+        assert device(model).process_message(frame(ENERGY_REPLY[10:-1], kind)) == {}
 
     @pytest.mark.parametrize(("fill", "expected"), [(0, 0), (255, None)])
     def test_zero_and_unavailable(self, fill: int, expected: int | None) -> None:
