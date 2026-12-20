@@ -857,6 +857,10 @@ class TestC3Native17100007:
         response = C3QuintupleBasicBody(bytearray(body))
         assert response.quintuple_basic
         assert not hasattr(response, "dhw_target_temp")
+        d = device()
+        d.process_message(QUERY_REPLY)
+        assert d.process_message(frame(body)) == {}
+        assert d.attributes[A.dhw_target_temp] == 48
 
     def test_invalid_measured_temperatures_clear_stale_readings(self) -> None:
         """Unavailable probes publish None while invalid targets remain unchanged."""
