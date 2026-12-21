@@ -465,7 +465,7 @@ class C3UnitParaBody(MessageBody):
             [
                 IntParser("comp_run_freq", 1),
                 IntParser("unit_mode_run", 2),
-                # Lua: fanSpeed = byte[3] * 10 (byte[4] is machVersion, constant)
+                # Fan speed is byte 3 scaled by 10; byte 4 is the machine version.
                 IntParser(
                     "fan_speed",
                     3,
