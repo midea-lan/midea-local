@@ -105,6 +105,7 @@ class TestMideaC3Device:
         assert self.device.attributes[DeviceAttributes.status_ibh] is None
         assert self.device.attributes[DeviceAttributes.total_produced_energy] is None
         assert self.device.attributes[DeviceAttributes.outdoor_temperature] is None
+        assert self.device.attributes[DeviceAttributes.comp_run_freq] is None
         assert self.device.attributes[DeviceAttributes.error_code] == 0
         assert self.device.temperature_step == 1
         assert len(self.device.silent_modes) == 3
@@ -512,6 +513,19 @@ class TestMideaC3Device:
             device.process_message(frame)
 
         assert device.attributes[DeviceAttributes.instant_power0] == expected_power
+
+    def test_process_unitpara_exposes_frequency_and_outdoor_temperature(self) -> None:
+        """Test the polled UNITPARA reply fills compressor frequency and T4."""
+        body = bytearray(92)
+        body[0] = 0x10
+        body[1] = 37  # comp_run_freq
+        body[8] = 250  # temp_t4, signed byte (-6)
+        header = bytearray([0xAA, 0, 0xC3, 0, 0, 0, 0, 0, 0, 0x03])
+        header[1] = len(header) + len(body) - 1
+        self.device.process_message(bytes(header + body))
+
+        assert self.device.attributes[DeviceAttributes.comp_run_freq] == 37
+        assert self.device.attributes[DeviceAttributes.outdoor_temperature] == -6.0
 
     def test_hvac_modes(self) -> None:
         """Test hvac_modes lists every generic HVAC mode name."""

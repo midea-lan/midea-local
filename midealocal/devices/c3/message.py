@@ -473,6 +473,13 @@ class C3UnitParaBody(MessageBody):
                 IntParser("fg_capacity_need", 6),
                 IntParser("temp_t3", 7),
                 IntParser("temp_t4", 8),
+                # T4 is the outdoor ambient temperature (signed byte). The 0x04 message
+                # carries it too, but that one is only pushed on compressor start/stop.
+                FloatParser(
+                    "outdoor_temperature",
+                    8,
+                    transform_func=lambda x: x - 256 if x > TEMP_NEG_VALUE else x,
+                ),
                 IntParser("temp_tp", 9),
                 IntParser("temp_tw_in", 10),
                 IntParser("temp_tw_out", 11),
