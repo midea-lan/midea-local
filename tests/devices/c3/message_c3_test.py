@@ -479,7 +479,8 @@ class TestMessageC3Response:
         body[0] = ListTypes.X10
         body[1] = 50  # comp_run_freq
         body[2] = 2  # unit_mode_run
-        body[4] = 8  # fan_speed / 10
+        body[3] = 8  # fan_speed / 10
+        body[4] = 2  # machVersion, not the fan speed
         body[6] = 9  # fg_capacity_need
         body[8] = 30  # temp_t4
         body[10] = 40  # temp_tw_in
