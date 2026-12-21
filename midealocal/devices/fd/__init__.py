@@ -144,6 +144,7 @@ class MideaFDDevice(MideaDevice):
         message = MessageSet(self._message_protocol_version)
         message.power = self._attributes[DeviceAttributes.power]
         message.prompt_tone = self._attributes[DeviceAttributes.prompt_tone]
+        message.target_humidity = self._attributes[DeviceAttributes.target_humidity]
         message.screen_display = self._attributes[DeviceAttributes.screen_display]
         message.disinfect = self._attributes[DeviceAttributes.disinfect]
         if self._attributes[DeviceAttributes.mode] in MideaFDDevice._modes:

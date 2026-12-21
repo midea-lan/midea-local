@@ -266,6 +266,7 @@ class TestMideaFDDevice:
         message = self.device.make_message_set()
         assert message.power is False
         assert message.prompt_tone is True
+        assert message.target_humidity == 60
         assert message.mode == 1
         assert message.fan_speed == 40
         assert message.screen_display == 0
@@ -277,20 +278,24 @@ class TestMideaFDDevice:
         self.device._attributes[DeviceAttributes.fan_speed] = "high"
         self.device._attributes[DeviceAttributes.screen_display] = "off"
         self.device._attributes[DeviceAttributes.disinfect] = True
+        self.device._attributes[DeviceAttributes.target_humidity] = 45
         message = self.device.make_message_set()
+        assert message.target_humidity == 45
         assert message.mode == 3
         assert message.fan_speed == 80
         assert message.screen_display == 7
         assert message.disinfect is True
 
     def test_set_attribute_prompt_tone(self) -> None:
-        """Test set attribute prompt tone sends the buzzer setting."""
+        """Test set attribute prompt tone keeps the polled target humidity."""
+        self.device._attributes[DeviceAttributes.target_humidity] = 55
         with patch.object(self.device, "build_send") as mock_build_send:
             self.device.set_attribute(DeviceAttributes.prompt_tone.value, False)
             mock_build_send.assert_called_once()
             message = mock_build_send.call_args[0][0]
             assert isinstance(message, MessageSet)
             assert message.prompt_tone is False
+            assert message.target_humidity == 55
 
     def test_set_attribute_mode(self) -> None:
         """Test set attribute mode converts the name to its index."""
