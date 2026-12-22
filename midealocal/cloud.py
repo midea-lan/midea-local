@@ -63,17 +63,15 @@ class CloudRegion(StrEnum):
 
 
 _SMARTHOME_REGIONS: dict[CloudRegion, str] = {
-    CloudRegion.AUTO: "https://mp-prod.appsmb.com",
-    CloudRegion.EU: "https://mp-eu-prod.appsmb.com",
-    CloudRegion.JP: "https://mp-jp-prod.appsmb.com",
-    CloudRegion.RU: "https://mp-ru-prod.appsmb.com",
-    CloudRegion.US: "https://mp-us-prod.appsmb.com",
+    CloudRegion.EU: "-eu",
+    CloudRegion.JP: "-jp",
+    CloudRegion.RU: "-ru",
+    CloudRegion.US: "-us",
 }
 
 _MIDEA_AIR_REGIONS: dict[CloudRegion, str] = {
-    CloudRegion.AUTO: "https://mapp.appsmb.com",  # codespell:ignore
-    CloudRegion.EU: "https://mapp-eu.appsmb.com",  # codespell:ignore
-    CloudRegion.US: "https://mapp-us.appsmb.com",  # codespell:ignore
+    CloudRegion.EU: "-eu",
+    CloudRegion.US: "-us",
 }
 
 SUPPORTED_CLOUDS: dict[str, Any] = {
@@ -98,14 +96,14 @@ SUPPORTED_CLOUDS: dict[str, Any] = {
         "hmac_key": bytes.fromhex(
             format(117390035944627627450677220413733956185864939010425, "x"),
         ).decode(),
-        "api_url": "https://mp-prod.appsmb.com",
+        "api_url": "https://mp{region}-prod.appsmb.com",
         "regions": _SMARTHOME_REGIONS,
     },
     "Midea Air": {
         "class_name": "MideaAirCloud",
         "app_id": "1117",
         "app_key": "ff0cf6f5f0c3471de36341cab3f7a9af",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
         "regions": _MIDEA_AIR_REGIONS,
     },
     "NetHome Plus": {
@@ -113,21 +111,21 @@ SUPPORTED_CLOUDS: dict[str, Any] = {
         "class_name": "MideaAirCloud",
         "app_id": "1017",
         "app_key": "3742e9e5842d4ad59c2db887e12449f9",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
         "regions": _MIDEA_AIR_REGIONS,
     },
     "Ariston Clima": {
         "class_name": "MideaAirCloud",
         "app_id": "1005",
         "app_key": "434a209a5ce141c3b726de067835d7f0",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
         "regions": _MIDEA_AIR_REGIONS,
     },
     "OS Comfort": {
         "class_name": "MideaAirCloud",
         "app_id": "1114",
         "app_key": "02021a881e4d4b21d7fed806719e5440",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
         "regions": _MIDEA_AIR_REGIONS,
     },
     "Toshiba Iolife": {
@@ -188,12 +186,13 @@ def _resolve_cloud_api_url(
     """Resolve the API URL for a given cloud name and optional region."""
     resolved_region = _normalize_region(region)
     cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
+    api_url_template = cast("str", cloud_data["api_url"])
     regions: dict[CloudRegion, str] | None = cloud_data.get("regions")
 
     if regions is not None and resolved_region in regions:
         return (
             resolved_region,
-            regions[resolved_region],
+            api_url_template.format(region=regions[resolved_region]),
             resolved_region != CloudRegion.AUTO,
         )
 
@@ -204,7 +203,7 @@ def _resolve_cloud_api_url(
             resolved_region,
             cloud_name,
         )
-    return (resolved_region, cast("str", cloud_data["api_url"]), False)
+    return (resolved_region, api_url_template.format(region=""), False)
 
 
 def get_cloud_regions(cloud_name: str | None = None) -> list[CloudRegion]:
@@ -215,7 +214,7 @@ def get_cloud_regions(cloud_name: str | None = None) -> list[CloudRegion]:
         raise ElementMissing(f"Unsupported Cloud specified: {cloud_name}")
     cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
     regions: dict[CloudRegion, str] | None = cloud_data.get("regions")
-    return list(regions) if regions is not None else [CloudRegion.AUTO]
+    return [CloudRegion.AUTO, *(regions or ())]
 
 
 def get_preset_account_cloud() -> dict[str, str]:
