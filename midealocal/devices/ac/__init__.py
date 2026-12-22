@@ -385,6 +385,8 @@ class MideaACDevice(MideaClimateDevice):
         if self._exceptions.get("energy_counters_unsupported", False):
             for attr in ENERGY_COUNTER_ATTRIBUTES:
                 self._attributes.pop(attr, None)
+        if self._exceptions.get("realtime_power_unsupported", False):
+            self._attributes.pop(DeviceAttributes.realtime_power, None)
         # 0x7e temperature decoding is restricted to verified models.
         self._uses_new_protocol_temperature = (
             str(self.model) in NEW_PROTOCOL_TEMPERATURE_MODELS
