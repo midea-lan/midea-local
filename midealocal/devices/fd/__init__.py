@@ -153,15 +153,10 @@ class MideaFDDevice(MideaDevice):
             )
         else:
             message.mode = 1
-        message.fan_speed = (
-            40
-            if self._attributes[DeviceAttributes.fan_speed] is None
-            else list(self._speeds.keys())[
-                list(self._speeds.values()).index(
-                    self._attributes[DeviceAttributes.fan_speed],
-                )
-            ]
-        )
+        fan_speed = self._attributes[DeviceAttributes.fan_speed] or "low"
+        message.fan_speed = list(self._speeds.keys())[
+            list(self._speeds.values()).index(fan_speed)
+        ]
         message.screen_display = (
             0
             if self._attributes[DeviceAttributes.screen_display] is None

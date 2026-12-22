@@ -272,6 +272,22 @@ class TestMideaFDDevice:
         assert message.screen_display == 0
         assert message.disinfect is None
 
+    @pytest.mark.parametrize(
+        ("subtype", "fan_speed"),
+        [
+            pytest.param(1, 40, id="old_speeds"),
+            pytest.param(0, 39, id="new_speeds"),
+        ],
+    )
+    def test_make_message_set_default_fan_speed(
+        self,
+        subtype: int,
+        fan_speed: int,
+    ) -> None:
+        """Test the default fan speed is "low" from the active speed table."""
+        message = _build_device(subtype).make_message_set()
+        assert message.fan_speed == fan_speed
+
     def test_make_message_set_populated(self) -> None:
         """Test make message set with populated attributes."""
         self.device._attributes[DeviceAttributes.mode] = "continuous"
