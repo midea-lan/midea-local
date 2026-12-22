@@ -148,3 +148,13 @@ def test_c3_power_analysis_method_exception(
     assert response.total_electricity0 == expected_energy
     assert hasattr(response, "heat_elec_total_consum0")
     assert response.heat_elec_total_consum0 == expected_energy
+
+
+@pytest.mark.parametrize("device", ["00000Q18"], indirect=True)
+def test_realtime_power_unsupported_exception(device: MideaACDevice) -> None:
+    """Test realtime power is not exposed (00000Q18 sends 0 W while cooling)."""
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("0052090267000000000007c5000000")),
+    )
+
+    assert DeviceAttributes.realtime_power not in device.attributes
