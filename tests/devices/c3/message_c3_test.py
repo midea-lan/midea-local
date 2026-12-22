@@ -518,6 +518,8 @@ class TestMessageC3Response:
         assert response.fg_capacity_need == 9
         assert hasattr(response, "temp_t4")
         assert response.temp_t4 == 30
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == 30.0
         assert hasattr(response, "temp_tw_in")
         assert response.temp_tw_in == 40
         assert hasattr(response, "temp_tw_out")
@@ -548,6 +550,18 @@ class TestMessageC3Response:
         assert response.instant_renew_power0 == 120 * power_mult
         assert hasattr(response, "total_renew_power0")
         assert response.total_renew_power0 == 300 / energy_div
+
+    def test_message_unitpara_negative_outdoor_temperature(self) -> None:
+        """Test T4 is read as a signed byte for the outdoor temperature."""
+        self.header[-1] = MessageType.query
+        body = bytearray(92)
+        body[0] = ListTypes.X10
+        body[8] = 250  # temp_t4 = -6 as a signed byte
+        response = MessageC3Response(bytes(self.header + body))
+        assert hasattr(response, "temp_t4")
+        assert response.temp_t4 == 250
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == -6.0
 
     def test_message_unitpara_short_response(self) -> None:
         """Test short 86-data-byte UNITPARA response decodes without IndexError."""
