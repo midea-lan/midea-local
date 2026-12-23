@@ -68,21 +68,31 @@ class TestMessageSet:
     def test_set_body_defaults(self) -> None:
         """Test set body defaults."""
         msg = MessageSet(protocol_version=ProtocolVersion.V1)
-        body = msg._body
-        assert len(body) == 21
-        assert body[0] == 0x02  # power off, prompt tone off
-        assert body[2] == 0x00  # fan speed
-        assert body[6] == 50  # target humidity
-        assert body[8] == 0x07  # screen display
-        assert body[9] == 0x01  # mode
-        assert body[14] == 0x00  # disinfect not set
+        body = msg.body
+        assert len(body) == 27
+        assert body[0] == ListTypes.X48
+        assert body[1] == 0x42  # power off
+        assert body[3] == 0x00  # fan speed
+        assert body[7] == 50  # target humidity
+        assert body[9] == 0x07  # screen display
+        assert body[10] == 0x00  # buzzer off
+        assert body[11] == 0x01  # mode
+        assert body[15] == 0x00  # disinfect not set
+        assert body[-1] == calculate(body[:-1])
 
     @pytest.mark.parametrize(
-        ("power", "prompt_tone", "disinfect", "first_byte", "disinfect_byte"),
+        (
+            "power",
+            "prompt_tone",
+            "disinfect",
+            "power_byte",
+            "buzzer_byte",
+            "disinfect_byte",
+        ),
         [
-            (True, False, None, 0x03, 0x00),
-            (False, True, True, 0x42, 0x01),
-            (True, True, False, 0x43, 0x02),
+            (True, False, None, 0x43, 0x00, 0x00),
+            (False, True, True, 0x42, 0x40, 0x01),
+            (True, True, False, 0x43, 0x40, 0x02),
         ],
     )
     def test_set_body_flags(
@@ -90,18 +100,20 @@ class TestMessageSet:
         power: bool,
         prompt_tone: bool,
         disinfect: bool | None,
-        first_byte: int,
+        power_byte: int,
+        buzzer_byte: int,
         disinfect_byte: int,
     ) -> None:
-        """Test set body power, prompt tone and disinfect flags."""
+        """Test set body power, buzzer and disinfect flags."""
         msg = MessageSet(protocol_version=ProtocolVersion.V1)
         msg.power = power
         msg.prompt_tone = prompt_tone
         # assigned via vars as mypy infers the attribute type as None
         vars(msg)["disinfect"] = disinfect
-        body = msg._body
-        assert body[0] == first_byte
-        assert body[14] == disinfect_byte
+        body = msg.body
+        assert body[1] == power_byte
+        assert body[10] == buzzer_byte
+        assert body[15] == disinfect_byte
 
 
 class TestMessageFDResponse:

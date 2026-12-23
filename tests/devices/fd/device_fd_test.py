@@ -97,6 +97,47 @@ class TestMideaFDDevice:
         device.process_message(_build_message(MessageType.query, body))
         assert device.attributes[DeviceAttributes.fan_speed] == "low"
 
+    @pytest.mark.parametrize(
+        ("payload", "fan_speed", "mode", "prompt_tone", "target_humidity"),
+        [
+            pytest.param(
+                "c801103b7f7f003700000000400201002f5a000000000000000000000000"
+                "000000000000000000270000400200",
+                "medium",
+                "auto",
+                False,
+                55,
+                id="auto",
+            ),
+            pytest.param(
+                "c80110017f8300280000000200070100305a008000000000000000000000"
+                "000000000000000000270000800100",
+                "lowest",
+                "sleep",
+                True,
+                40,
+                id="sleep",
+            ),
+        ],
+    )
+    def test_process_message_c8_unknown_subtype(
+        self,
+        payload: str,
+        fan_speed: str,
+        mode: str,
+        prompt_tone: bool,
+        target_humidity: int,
+    ) -> None:
+        """Test C8 replies captured from a 20200012 with an unknown subtype."""
+        device = _build_device(0)
+        device.process_message(
+            _build_message(MessageType.query, bytearray.fromhex(payload)),
+        )
+        assert device.attributes[DeviceAttributes.fan_speed] == fan_speed
+        assert device.attributes[DeviceAttributes.mode] == mode
+        assert device.attributes[DeviceAttributes.prompt_tone] is prompt_tone
+        assert device.attributes[DeviceAttributes.target_humidity] == (target_humidity)
+
     def test_screen_displays(self) -> None:
         """Test screen displays property."""
         assert self.device.screen_displays == ["bright", "dim", "off"]
@@ -118,11 +159,12 @@ class TestMideaFDDevice:
         body[1] = 0x01  # power on
         body[3] = 40  # fan speed "low"
         body[7] = 55  # target humidity
-        body[8] = 0x10  # mode 1 "manual"
         body[9] = 0x06  # screen display "dim"
         body[10] = 2  # tank
+        body[13] = 1  # mode "manual"
         body[16] = 45  # current humidity
         body[17] = 90  # current temperature raw
+        body[19] = 0x80  # buzzer on
         body[34] = 0x01  # disinfect on
         new_status = self.device.process_message(
             _build_message(MessageType.query, body),
@@ -131,6 +173,7 @@ class TestMideaFDDevice:
         assert self.device.attributes[DeviceAttributes.fan_speed] == "low"
         assert self.device.attributes[DeviceAttributes.target_humidity] == 55
         assert self.device.attributes[DeviceAttributes.mode] == "manual"
+        assert self.device.attributes[DeviceAttributes.prompt_tone] is True
         assert self.device.attributes[DeviceAttributes.screen_display] == "dim"
         assert self.device.attributes[DeviceAttributes.tank] == 2
         assert self.device.attributes[DeviceAttributes.current_humidity] == 45
@@ -143,13 +186,14 @@ class TestMideaFDDevice:
         body = bytearray(36)
         body[0] = 0xC8
         body[3] = 3  # low raw fan speed is remapped to 1 "lowest"
-        body[8] = 0x70  # mode 7 "sleep"
         body[9] = 0x03  # unknown screen display
+        body[13] = 7  # mode "sleep"
         body[17] = 70
         self.device.process_message(_build_message(MessageType.set, body))
         assert self.device.attributes[DeviceAttributes.power] is False
         assert self.device.attributes[DeviceAttributes.fan_speed] == "lowest"
         assert self.device.attributes[DeviceAttributes.mode] == "sleep"
+        assert self.device.attributes[DeviceAttributes.prompt_tone] is False
         assert self.device.attributes[DeviceAttributes.screen_display] is None
         assert self.device.attributes[DeviceAttributes.current_temperature] == 10.0
         assert self.device.attributes[DeviceAttributes.disinfect] is None
@@ -222,10 +266,27 @@ class TestMideaFDDevice:
         message = self.device.make_message_set()
         assert message.power is False
         assert message.prompt_tone is True
+        assert message.target_humidity == 60
         assert message.mode == 1
         assert message.fan_speed == 40
         assert message.screen_display == 0
         assert message.disinfect is None
+
+    @pytest.mark.parametrize(
+        ("subtype", "fan_speed"),
+        [
+            pytest.param(1, 40, id="old_speeds"),
+            pytest.param(0, 39, id="new_speeds"),
+        ],
+    )
+    def test_make_message_set_default_fan_speed(
+        self,
+        subtype: int,
+        fan_speed: int,
+    ) -> None:
+        """Test the default fan speed is "low" from the active speed table."""
+        message = _build_device(subtype).make_message_set()
+        assert message.fan_speed == fan_speed
 
     def test_make_message_set_populated(self) -> None:
         """Test make message set with populated attributes."""
@@ -233,24 +294,24 @@ class TestMideaFDDevice:
         self.device._attributes[DeviceAttributes.fan_speed] = "high"
         self.device._attributes[DeviceAttributes.screen_display] = "off"
         self.device._attributes[DeviceAttributes.disinfect] = True
+        self.device._attributes[DeviceAttributes.target_humidity] = 45
         message = self.device.make_message_set()
+        assert message.target_humidity == 45
         assert message.mode == 3
         assert message.fan_speed == 80
         assert message.screen_display == 7
         assert message.disinfect is True
 
     def test_set_attribute_prompt_tone(self) -> None:
-        """Test set attribute prompt tone updates without sending."""
-        with (
-            patch.object(self.device, "build_send") as mock_build_send,
-            patch.object(self.device, "update_all") as mock_update_all,
-        ):
+        """Test set attribute prompt tone keeps the polled target humidity."""
+        self.device._attributes[DeviceAttributes.target_humidity] = 55
+        with patch.object(self.device, "build_send") as mock_build_send:
             self.device.set_attribute(DeviceAttributes.prompt_tone.value, False)
-            mock_build_send.assert_not_called()
-            mock_update_all.assert_called_once_with(
-                {DeviceAttributes.prompt_tone.value: False},
-            )
-        assert self.device.attributes[DeviceAttributes.prompt_tone] is False
+            mock_build_send.assert_called_once()
+            message = mock_build_send.call_args[0][0]
+            assert isinstance(message, MessageSet)
+            assert message.prompt_tone is False
+            assert message.target_humidity == 55
 
     def test_set_attribute_mode(self) -> None:
         """Test set attribute mode converts the name to its index."""
