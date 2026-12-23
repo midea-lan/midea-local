@@ -16,6 +16,7 @@ from aiohttp import ClientConnectionError
 from midealocal.cloud import (
     _RETRY_ATTEMPTS,
     DEFAULT_KEYS,
+    CloudRegion,
     MeijuCloud,
     MideaAirCloud,
     MideaCloud,
@@ -23,6 +24,7 @@ from midealocal.cloud import (
     ToshibaIOLife,
     _mask_token,
     _redact_data,
+    get_cloud_regions,
     get_default_cloud,
     get_midea_cloud,
     get_preset_account_cloud,
@@ -1944,3 +1946,171 @@ class ToshibaIOLifeTest(IsolatedAsyncioTestCase):
         ):
             appliances = await cloud.list_appliances(None)
         assert len(appliances) == 1
+
+
+def test_get_cloud_regions() -> None:
+    """Test get_cloud_regions returns supported regions per cloud."""
+    assert get_cloud_regions() == [
+        CloudRegion.AUTO,
+        CloudRegion.EU,
+        CloudRegion.JP,
+        CloudRegion.RU,
+        CloudRegion.US,
+    ]
+    assert get_cloud_regions("SmartHome") == [
+        CloudRegion.AUTO,
+        CloudRegion.EU,
+        CloudRegion.JP,
+        CloudRegion.RU,
+        CloudRegion.US,
+    ]
+    for cloud_name in ("Midea Air", "NetHome Plus", "Ariston Clima", "OS Comfort"):
+        assert get_cloud_regions(cloud_name) == [
+            CloudRegion.AUTO,
+            CloudRegion.EU,
+            CloudRegion.US,
+        ]
+    assert get_cloud_regions("美的美居") == [CloudRegion.AUTO]
+    assert get_cloud_regions("Toshiba Iolife") == [CloudRegion.AUTO]
+    with pytest.raises(ElementMissing):
+        get_cloud_regions("Invalid")
+
+
+@pytest.mark.parametrize(
+    ("cloud_name", "region", "expected_url"),
+    [
+        ("SmartHome", None, "https://mp-prod.appsmb.com"),
+        ("SmartHome", "", "https://mp-prod.appsmb.com"),
+        ("SmartHome", "auto", "https://mp-prod.appsmb.com"),
+        ("SmartHome", "AUTO", "https://mp-prod.appsmb.com"),
+        ("SmartHome", CloudRegion.AUTO, "https://mp-prod.appsmb.com"),
+        ("SmartHome", "eu", "https://mp-eu-prod.appsmb.com"),
+        ("SmartHome", "jp", "https://mp-jp-prod.appsmb.com"),
+        ("SmartHome", "JP", "https://mp-jp-prod.appsmb.com"),
+        ("SmartHome", CloudRegion.JP, "https://mp-jp-prod.appsmb.com"),
+        ("SmartHome", "ru", "https://mp-ru-prod.appsmb.com"),
+        ("SmartHome", "us", "https://mp-us-prod.appsmb.com"),
+        ("NetHome Plus", None, "https://mapp.appsmb.com"),  # codespell:ignore
+        ("NetHome Plus", "auto", "https://mapp.appsmb.com"),  # codespell:ignore
+        ("NetHome Plus", "eu", "https://mapp-eu.appsmb.com"),  # codespell:ignore
+        ("Midea Air", "us", "https://mapp-us.appsmb.com"),  # codespell:ignore
+        ("Ariston Clima", "eu", "https://mapp-eu.appsmb.com"),  # codespell:ignore
+        ("OS Comfort", "us", "https://mapp-us.appsmb.com"),  # codespell:ignore
+    ],
+)
+def test_get_midea_cloud_region_resolution(
+    cloud_name: str,
+    region: str | None,
+    expected_url: str,
+) -> None:
+    """Test get_midea_cloud resolves supported regional API URLs."""
+    cloud = get_midea_cloud(cloud_name, AsyncMock(), "", "", region=region)
+    assert cloud._api_url == expected_url
+
+
+@pytest.mark.parametrize(
+    ("cloud_name", "region", "expected_url"),
+    [
+        ("美的美居", "jp", "https://mp-prod.smartmidea.net"),
+        ("Toshiba Iolife", "us", "https://app.iolife.toshiba-lifestyle.com"),
+        ("NetHome Plus", "jp", "https://mapp.appsmb.com"),  # codespell:ignore
+    ],
+)
+def test_get_midea_cloud_region_fallback(
+    cloud_name: str,
+    region: str,
+    expected_url: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test unconfigured CloudRegion falls back to the cloud's default api_url."""
+    with caplog.at_level(logging.DEBUG, logger="midealocal.cloud"):
+        cloud = get_midea_cloud(cloud_name, AsyncMock(), "", "", region=region)
+    assert cloud._api_url == expected_url
+    assert "falling back to default API URL" in caplog.text
+
+
+@pytest.mark.parametrize("region", ["invalid", "xx"])
+def test_get_midea_cloud_invalid_region(
+    region: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test invalid region strings fall back to the default API URL."""
+    with caplog.at_level(logging.DEBUG, logger="midealocal.cloud"):
+        cloud = get_midea_cloud("SmartHome", AsyncMock(), "", "", region=region)
+    assert isinstance(cloud, SmartHomeCloud)
+    assert cloud._api_url == "https://mp-prod.appsmb.com"
+    assert cloud._explicit_region is False
+    assert "falling back to default API URL" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("region", "host"),
+    [
+        ("eu", "mp-eu-prod.appsmb.com"),
+        ("jp", "mp-jp-prod.appsmb.com"),
+        (CloudRegion.RU, "mp-ru-prod.appsmb.com"),
+        ("us", "mp-us-prod.appsmb.com"),
+    ],
+)
+async def test_smarthome_explicit_region_skips_reroute(
+    region: str,
+    host: str,
+) -> None:
+    """Test explicit region logs in directly without calling _re_route."""
+    api_url = f"https://{host}/mas/v5/app/proxy?alias="
+    session = Mock()
+    response = Mock()
+    response.read = AsyncMock(
+        side_effect=[
+            _RESPONSES["cloud_login_id.json"],
+            _RESPONSES["msmartcloud_login.json"],
+        ],
+    )
+    session.request = AsyncMock(return_value=response)
+    cloud = get_midea_cloud(
+        "SmartHome",
+        session,
+        "user@example.com",
+        "password",
+        region=region,
+    )
+
+    assert await cloud.login()
+    assert session.request.await_count == 2
+    login_id, login = session.request.await_args_list
+    assert login_id.args[1] == api_url + "/v1/user/login/id/get"
+    assert login.args[1] == api_url + "/mj/user/login"
+
+
+@pytest.mark.asyncio
+async def test_smarthome_auto_region_runs_reroute() -> None:
+    """Test explicit 'auto' region preserves _re_route behavior."""
+    api_url = "https://mp-jp-prod.appsmb.com/mas/v5/app/proxy?alias="
+    session = Mock()
+    response = Mock()
+    response.read = AsyncMock(
+        side_effect=[
+            json.dumps({"code": "0", "data": {"masUrl": api_url}}).encode(),
+            _RESPONSES["cloud_login_id.json"],
+            _RESPONSES["msmartcloud_login.json"],
+        ],
+    )
+    session.request = AsyncMock(return_value=response)
+    cloud = get_midea_cloud(
+        "SmartHome",
+        session,
+        "user@example.com",
+        "password",
+        region="auto",
+    )
+
+    assert await cloud.login()
+    assert session.request.await_count == 3
+    route, login_id, login = session.request.await_args_list
+    assert route.args[1] == (
+        "https://mp-prod.appsmb.com/mas/v5/app/proxy?alias="
+        "/v1/unitcenter/router/user/name"
+    )
+    assert login_id.args[1] == api_url + "/v1/user/login/id/get"
+    assert login.args[1] == api_url + "/mj/user/login"
