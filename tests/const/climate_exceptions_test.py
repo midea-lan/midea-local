@@ -4,10 +4,19 @@ import pytest
 
 from midealocal.const import ProtocolVersion
 from midealocal.devices.ac import DeviceAttributes, MideaACDevice
+from midealocal.devices.c3 import DeviceAttributes as C3DeviceAttributes
+from midealocal.devices.c3 import MideaC3Device
+from midealocal.devices.c3.message import MessageC3Response
 from midealocal.message import MessageBase, MessageChecksum
 
 # C1 power data captured from a 00000Q11 split unit (#997).
 _Q11_ENERGY_DATA = bytearray.fromhex("00001e56 00000000 00000000 000050 0001da")
+
+_C3_171H120F_UNITPARA_BODY = bytearray.fromhex(
+    "101b0334020900080b261e1f7f070000000300e800e01e010000000000008150"
+    "20681f191f2419197f7f6407da006408032a073914ffff000000000000000000"
+    "0000630000003500000000000000350000000000f20000000000000000001a18",
+)
 
 
 @pytest.fixture
@@ -92,6 +101,53 @@ def test_energy_counters_unsupported_exception(device: MideaACDevice) -> None:
     assert DeviceAttributes.total_energy_consumption not in device.attributes
     assert DeviceAttributes.total_operating_consumption not in device.attributes
     assert DeviceAttributes.current_energy_consumption not in device.attributes
+    assert device.attributes[DeviceAttributes.realtime_power] == 0.0
+
+
+def _c3_unitpara_response(body: bytearray) -> bytes:
+    """Wrap a C3 0x10 UNITPARA body in a complete query frame."""
+    header = bytearray([0xAA, 0, 0xC3, 0, 0, 0, 0, 0, 0, 3])
+    header[1] = len(header) + len(body)
+    frame = header + body
+    frame.extend(MessageBase.checksum(frame[1:], MessageChecksum.SUM))
+    return bytes(frame)
+
+
+@pytest.mark.parametrize(
+    ("model", "subtype", "expected_power", "expected_energy"),
+    [
+        pytest.param("171H120F", 0, 2420, 53.0, id="171H120F"),
+        pytest.param("17100003", 0, 2420, 0.53, id="17100003"),
+        pytest.param("test_model", 0, 242, 53.0, id="default"),
+    ],
+)
+def test_c3_power_analysis_method_exception(
+    model: str,
+    subtype: int,
+    expected_power: int,
+    expected_energy: float,
+) -> None:
+    """Test C3 UNITPARA power/energy scaling exceptions on captured payloads."""
+    device = MideaC3Device(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model=model,
+        subtype=subtype,
+    )
+    frame = _c3_unitpara_response(_C3_171H120F_UNITPARA_BODY)
+    device.process_message(frame)
+    response = MessageC3Response(frame, device._power_analysis_method)
+
+    assert device.attributes[C3DeviceAttributes.instant_power0] == expected_power
+    assert hasattr(response, "total_electricity0")
+    assert response.total_electricity0 == expected_energy
+    assert hasattr(response, "heat_elec_total_consum0")
+    assert response.heat_elec_total_consum0 == expected_energy
 
 
 @pytest.mark.parametrize("device", ["00000Q18"], indirect=True)
