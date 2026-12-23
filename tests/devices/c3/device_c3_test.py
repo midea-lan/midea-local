@@ -208,6 +208,7 @@ class TestMideaC3Device:
         """Test process message."""
         with patch("midealocal.devices.c3.MessageC3Response") as mock_message_response:
             mock_message = mock_message_response.return_value
+            mock_message.used_subprotocol = False
             mock_message.zone1_power = True
             mock_message.zone2_power = False
             mock_message.dhw_power = True
@@ -318,6 +319,7 @@ class TestMideaC3Device:
             self.device.set_raw_target_temperature(22.5, hvac_mode, -1)
         with patch("midealocal.devices.c3.MessageC3Response") as mock_message_response:
             mock_message = mock_message_response.return_value
+            mock_message.used_subprotocol = False
             mock_message.zone_temp_type = [True, False]
             self.device.process_message(b"")
 
@@ -374,6 +376,7 @@ class TestMideaC3Device:
             self.device.set_raw_target_temperature(22.5, None)
         with patch("midealocal.devices.c3.MessageC3Response") as mock_message_response:
             mock_message = mock_message_response.return_value
+            mock_message.used_subprotocol = False
             mock_message.zone_temp_type = [True, False]
             self.device.process_message(b"")
 
