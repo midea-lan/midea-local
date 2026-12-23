@@ -59,6 +59,9 @@ class TestMessageACBase:
 
     def test_message_id_increment(self) -> None:
         """Test message Id Increment."""
+        # The serial is shared by every AC message, so start from a known value
+        # rather than wherever earlier tests left it.
+        MessageACBase._message_serial = 0
         msg = MessageACBase(
             protocol_version=ProtocolVersion.V1,
             message_type=MessageType.query,
