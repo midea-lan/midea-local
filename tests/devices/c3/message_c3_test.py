@@ -19,6 +19,7 @@ from midealocal.devices.c3.message import (
     MessageSetDisinfect,
     MessageSetECO,
     MessageSetSilent,
+    PowerFormats,
 )
 from midealocal.message import ListTypes, MessageType
 
@@ -452,10 +453,29 @@ class TestMessageC3Response:
         assert hasattr(response, "disinfect_start_minutes")
         assert response.disinfect_start_minutes == 30
 
-    def test_message_unitpara_response(self) -> None:
+    @pytest.mark.parametrize(
+        ("power_analysis_method", "power_mult", "energy_div"),
+        [
+            pytest.param(PowerFormats.RAW, 1, 1, id="raw_default"),
+            pytest.param(PowerFormats.POWER_X10, 10, 1, id="power_x10"),
+            pytest.param(
+                PowerFormats.POWER_X10_ENERGY_DIV100,
+                10,
+                100,
+                id="power_x10_energy_div100",
+            ),
+            pytest.param(99, 1, 1, id="unknown_fallback"),
+        ],
+    )
+    def test_message_unitpara_response(
+        self,
+        power_analysis_method: int,
+        power_mult: int,
+        energy_div: int,
+    ) -> None:
         """Test message unit parameters response."""
         self.header[-1] = MessageType.query
-        body = bytearray(88)  # body type + 86 data bytes + CRC
+        body = bytearray(92)  # body type + 90 data bytes + CRC
         body[0] = ListTypes.X10
         body[1] = 50  # comp_run_freq
         body[2] = 2  # unit_mode_run
@@ -468,11 +488,26 @@ class TestMessageC3Response:
         body[19] = 44  # odu_voltage low byte
         body[22] = 5  # odu_model
         body[43] = 2  # pressure_high high byte
+        body[58] = 1  # current_unit_capacity high byte
+        body[59] = 44  # current_unit_capacity low byte
+        body[64] = 55  # room_rel_hum
+        body[65] = 75  # pwm_pump_out
         body[70] = 10  # total_electricity0 low byte
+        body[74] = 250  # total_thermal0 low byte
+        body[78] = 150  # heat_elec_total_consum0 low byte
+        body[82] = 200  # heat_elec_total_capacity0 low byte
         body[83] = 1  # instant_power0 high byte
         body[84] = 244  # instant_power0 low byte
-        response = MessageC3Response(bytes(self.header + body))
+        body[85] = 0  # instant_renew_power0 high byte
+        body[86] = 120  # instant_renew_power0 low byte
+        body[89] = 1  # total_renew_power0 byte 2
+        body[90] = 44  # total_renew_power0 low byte
+        response = MessageC3Response(
+            bytes(self.header + body),
+            power_analysis_method=power_analysis_method,
+        )
         assert response.body_type == ListTypes.X10
+        assert response.body[0] == ListTypes.X10
         assert hasattr(response, "comp_run_freq")
         assert response.comp_run_freq == 50
         assert hasattr(response, "unit_mode_run")
@@ -483,6 +518,8 @@ class TestMessageC3Response:
         assert response.fg_capacity_need == 9
         assert hasattr(response, "temp_t4")
         assert response.temp_t4 == 30
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == 30.0
         assert hasattr(response, "temp_tw_in")
         assert response.temp_tw_in == 40
         assert hasattr(response, "temp_tw_out")
@@ -493,7 +530,65 @@ class TestMessageC3Response:
         assert response.odu_model == 5
         assert hasattr(response, "pressure_high")
         assert response.pressure_high == 512
+        assert hasattr(response, "current_unit_capacity")
+        assert response.current_unit_capacity == 300 * power_mult
+        assert hasattr(response, "room_rel_hum")
+        assert response.room_rel_hum == 55
+        assert hasattr(response, "pwm_pump_out")
+        assert response.pwm_pump_out == 75
         assert hasattr(response, "total_electricity0")
-        assert response.total_electricity0 == 10
+        assert response.total_electricity0 == 10 / energy_div
+        assert hasattr(response, "total_thermal0")
+        assert response.total_thermal0 == 250 / energy_div
+        assert hasattr(response, "heat_elec_total_consum0")
+        assert response.heat_elec_total_consum0 == 150 / energy_div
+        assert hasattr(response, "heat_elec_total_capacity0")
+        assert response.heat_elec_total_capacity0 == 200 / energy_div
         assert hasattr(response, "instant_power0")
-        assert response.instant_power0 == 500
+        assert response.instant_power0 == 500 * power_mult
+        assert hasattr(response, "instant_renew_power0")
+        assert response.instant_renew_power0 == 120 * power_mult
+        assert hasattr(response, "total_renew_power0")
+        assert response.total_renew_power0 == 300 / energy_div
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param(13, 13.0, id="positive"),
+            pytest.param(0xF6, -10.0, id="negative"),
+        ],
+    )
+    def test_message_unitpara_outdoor_temperature(
+        self,
+        raw: int,
+        expected: float,
+    ) -> None:
+        """Test outdoor temperature is read as a signed t4 byte."""
+        self.header[-1] = MessageType.query
+        body = bytearray(92)  # body type + 90 data bytes + CRC
+        body[0] = ListTypes.X10
+        body[8] = raw  # temp_t4
+        response = MessageC3Response(bytes(self.header + body))
+        assert hasattr(response, "outdoor_temperature")
+        assert response.outdoor_temperature == expected
+
+    def test_message_unitpara_short_response(self) -> None:
+        """Test short 86-data-byte UNITPARA response decodes without IndexError."""
+        self.header[-1] = MessageType.query
+        body = bytearray(88)  # body type + 86 data bytes + CRC
+        body[0] = ListTypes.X10
+        body[83] = 1  # instant_power0 high byte
+        body[84] = 244  # instant_power0 low byte
+        body[85] = 0  # instant_renew_power0 high byte
+        body[86] = 120  # instant_renew_power0 low byte
+        response = MessageC3Response(
+            bytes(self.header + body),
+            power_analysis_method=PowerFormats.POWER_X10,
+        )
+        assert response.body_type == ListTypes.X10
+        assert hasattr(response, "instant_power0")
+        assert response.instant_power0 == 5000
+        assert hasattr(response, "instant_renew_power0")
+        assert response.instant_renew_power0 == 1200
+        assert hasattr(response, "total_renew_power0")
+        assert response.total_renew_power0 == 0.0
