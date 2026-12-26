@@ -2281,7 +2281,9 @@ class XC145MessageBody(MessageBody):
                     DeviceAttributes.compensated_target_temperature,
                     byte=1,
                     parse_function=lambda data: (
-                        (data[0] - 30) / 2 if data[0] != 0 else None
+                        (data[0] - TEMP_INDOOR_OFFSET) / TEMP_DIVISOR
+                        if data[0] != 0
+                        else None
                     ),
                     default_value=None,
                 ),
