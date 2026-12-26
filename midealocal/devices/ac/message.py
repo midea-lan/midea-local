@@ -219,6 +219,7 @@ class DeviceAttributes(StrEnum):
     outdoor_temperature = "outdoor_temperature"
     indirect_wind = "indirect_wind"
     indoor_humidity = "indoor_humidity"
+    compensated_target_temperature = "compensated_target_temperature"
     breezeless = "breezeless"
     fresh_air_power = "fresh_air_power"
     fresh_air_fan_speed = "fresh_air_fan_speed"
@@ -2275,6 +2276,16 @@ class XC145MessageBody(MessageBody):
                 IntParser(
                     DeviceAttributes.indoor_humidity,
                     byte=0,
+                ),
+                FunctionParser(
+                    DeviceAttributes.compensated_target_temperature,
+                    byte=1,
+                    parse_function=lambda data: (
+                        (data[0] - TEMP_INDOOR_OFFSET) / TEMP_DIVISOR
+                        if data[0] != 0
+                        else None
+                    ),
+                    default_value=None,
                 ),
             ],
         )
