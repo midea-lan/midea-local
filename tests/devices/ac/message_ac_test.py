@@ -1457,6 +1457,32 @@ class TestMessageACResponse:
         assert hasattr(response, "indoor_humidity")
         assert response.indoor_humidity is None
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [(0x4F, 24.5), (0x3F, 16.5), (0x48, 21.0), (0x4C, 23.0), (0, None)],
+    )
+    def test_message_query_c1_0x45_compensated_target_temperature(
+        self,
+        raw: int,
+        expected: float | None,
+    ) -> None:
+        """Decode the compensated target temperature from C1/0x45."""
+        self.header[9] = 0x03
+        body = bytearray(20)
+        body[0] = 0xC1
+        body[3] = 0x45
+        body[4] = 43
+        body[5] = raw
+        response = MessageACResponse(self.header + body)
+        assert response.compensated_target_temperature == expected
+
+    def test_message_query_c1_0x45_short_temperature_body(self) -> None:
+        """Missing corrected-setpoint byte must not invent a temperature."""
+        self.header[9] = 0x03
+        body = bytearray([0xC1, 0, 0, 0x45, 43])
+        response = MessageACResponse(self.header + body)
+        assert response.compensated_target_temperature is None
+
     def test_message_query_c1_unknown_method(self) -> None:
         """Test Message parse query C1 with an unknown analysis method."""
         self.header[9] = 0x03
