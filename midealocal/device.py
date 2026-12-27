@@ -10,7 +10,7 @@ from typing_extensions import deprecated
 
 from midealocal.discover import SERIAL_TYPE1_LENGTH
 
-from .const import DeviceType, ProtocolVersion
+from .const import MANUFACTURER_CODE_TOSHIBA, DeviceType, ProtocolVersion
 from .exceptions import SocketException
 from .message import (
     MessageApplianceResponse,
@@ -369,6 +369,11 @@ class MideaDevice:
     def manufacturer_code(self) -> str:
         """Device manufacturer code."""
         return self._manufacturer_code
+
+    @property
+    def is_toshiba(self) -> bool:
+        """Whether the device is a Toshiba (manufacturer code 0008) appliance."""
+        return self._manufacturer_code == MANUFACTURER_CODE_TOSHIBA
 
     @property
     def serial_number(self) -> str | None:
