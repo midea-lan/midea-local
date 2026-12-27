@@ -592,9 +592,10 @@ class MideaDevice:
                     # the protocol is unsupported
                     self.build_send(cmd)
         except TimeoutError:
-            self._unsupported_protocol.append(cmd.__class__.__name__)
+            if cmd.suppress_on_timeout:
+                self._unsupported_protocol.append(cmd.__class__.__name__)
             _LOGGER.debug(
-                "[%s] Does not supports the protocol %s, cmd %s, ignored",
+                "[%s] Protocol probe timed out for %s, cmd %s",
                 self._device_id,
                 cmd.__class__.__name__,
                 cmd,

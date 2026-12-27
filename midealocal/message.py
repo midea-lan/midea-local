@@ -632,6 +632,9 @@ class MessageHeader55(MessageHeader):
 class MessageRequest(MessageBase):
     """Message request."""
 
+    # Required queries must remain eligible for polling after a probe timeout.
+    suppress_on_timeout = True
+
     def __init__(
         self,
         device_type: DeviceType,

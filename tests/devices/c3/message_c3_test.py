@@ -576,6 +576,85 @@ EXPECTED = {
 class TestC3Native17100007:
     """Native model controls, telemetry and captured protocol regressions."""
 
+    def test_native_reply_matching(self) -> None:
+        """A probe can only be answered by a query reply from its own table."""
+        queries = device().build_query()
+        telemetry = frame(
+            bytes.fromhex("002f10ffffffff00ffff") + bytes(29), MessageType.query
+        )
+        replies = (QUERY_REPLY, ENERGY_REPLY, telemetry)
+        for index, query in enumerate(queries):
+            for other, reply in enumerate(replies):
+                assert query.is_response(reply) == (index == other)
+            assert not query.is_response(b"")
+            for kind in (MessageType.notify1, MessageType.set):
+                assert not query.is_response(frame(replies[index][10:-1], kind))
+
+    @pytest.mark.asyncio
+    async def test_reconnect_needs_fresh_limits(self) -> None:
+        """A partial update after disconnect cannot reuse cached configuration."""
+        d = device()
+        d.process_message(full_status({17: b"\x01"}))
+        assert d._quintuple_ready
+        await d.close_socket()
+        assert not d._quintuple_status_seen
+        assert d.attributes[A.double_zone] is None
+        assert d.attributes[A.dhw_temp_min] is None
+        with patch.object(d, "build_send") as send:
+            with pytest.raises(ValueError, match="first 0x2010"):
+                d.turn_off(0)
+            d.process_message(ENERGY_REPLY)
+            d.process_message(
+                frame(
+                    bytes.fromhex("002010ffffffff01ffff0003010300120100"),
+                    MessageType.query,
+                )
+            )
+            with pytest.raises(ValueError, match="first 0x2010"):
+                d.set_target_temperature(33, None, 0)
+            send.assert_not_called()
+            d.process_message(QUERY_REPLY)
+            d.set_target_temperature(33, None, 0)
+            send.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_legacy_close_preserves_attributes(self) -> None:
+        """Legacy C3 devices retain the normal socket lifecycle."""
+        d = device("17100003")
+        before = d.attributes
+        await d.close_socket()
+        assert d.attributes == before
+
+    @pytest.mark.asyncio
+    async def test_basic_poll_recovers_after_probe_timeout(self) -> None:
+        """A working energy table must not suppress future basic status polls."""
+        d = device()
+        d._appliance_query = False
+        with (
+            patch.object(d, "build_send") as send,
+            patch.object(
+                d,
+                "_wait_for_query_response",
+                side_effect=[
+                    TimeoutError,
+                    TimeoutError,
+                    None,
+                    TimeoutError,
+                    TimeoutError,
+                ],
+            ),
+        ):
+            await d.refresh_status(check_protocol=True)
+            assert not d._quintuple_ready
+            send.reset_mock()
+            await d.refresh_status()
+            assert [type(call.args[0]) for call in send.call_args_list] == [
+                MessageQuery2010,
+                MessageQuery2F12,
+            ]
+            d.process_message(QUERY_REPLY)
+            assert d._quintuple_ready
+
     def test_basic_query_matches_vendor_lua(self) -> None:
         """The tested UART query must remain byte-for-byte vendor compatible."""
         assert (
@@ -1218,7 +1297,7 @@ class TestC3Native17100007:
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
-        [(215, 21.5), (0x800A, -1.0), (0x7FFF, None), (0xFFFF, None)],
+        [(215, 21.5), (0xFFF6, -1.0), (0xFFCE, -5.0), (0x7FFF, None)],
     )
     @pytest.mark.parametrize(
         ("offset", "name"),
@@ -1249,6 +1328,17 @@ class TestC3Native17100007:
         """Unsupported/truncated telemetry must not fabricate temperature values."""
         d = device()
         assert d.process_message(frame(bytes.fromhex(body), MessageType.query)) == {}
+
+    def test_all_ones_telemetry(self) -> None:
+        """Keep optional probes unavailable while preserving real subzero tenths."""
+        body = bytes.fromhex("002f10ffffffff00ffff") + b"\xff" * 29
+        status = device().process_message(frame(body, MessageType.query))
+        assert status[A.outdoor_temperature] == -0.1
+        assert status[A.temp_tw_in] == -0.1
+        assert status[A.temp_tw_out] == -0.1
+        assert status[A.temp_t1] is None
+        assert status[A.temp_tw2] is None
+        assert status[A.temp_ta] is None
 
     def test_native_telemetry_query(self) -> None:
         """The compact query uses the vendor envelope."""

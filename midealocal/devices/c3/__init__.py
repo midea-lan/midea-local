@@ -21,6 +21,7 @@ from .message import (
     BasicTag,
     C3DeviceMode,
     C3SilentLevel,
+    C3TableQuery,
     MessageC3Response,
     MessageQuery,
     MessageQuery2F12,
@@ -362,7 +363,16 @@ class MideaC3Device(MideaClimateDevice):
         """Midea C3 device silent modes."""
         return MideaC3Device._silent_modes
 
-    def build_query(self) -> list[MessageQuery | MessageQuery2010]:
+    @override
+    async def close_socket(self) -> None:
+        """Prevent sparse replies from inheriting a previous session's limits."""
+        if self._quintuple_protocol:
+            self._quintuple_ready = False
+            self._quintuple_status_seen = False
+            self._attributes.update(self._quintuple_attributes())
+        await super().close_socket()
+
+    def build_query(self) -> list[MessageQuery | C3TableQuery]:
         """Midea C3 device build query."""
         if self._quintuple_protocol:
             return [

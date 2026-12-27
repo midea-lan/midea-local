@@ -11,6 +11,7 @@ from midealocal.message import (
     IntParser,
     ListTypes,
     MessageBody,
+    MessageHeaderAA,
     MessageRequest,
     MessageResponse,
     MessageType,
@@ -28,6 +29,11 @@ ENERGY_SCALE = 100
 QUINTUPLE_MODEL = "17100007"
 BASIC_TABLE = 0x2010
 ENERGY_TABLE = 0x2F12
+TELEMETRY_TABLE = 0x2F10
+AA_MESSAGE_TYPE_INDEX = 9
+AA_DEVICE_TYPE_INDEX = 2
+SIGNED_TEMPERATURE_MODULUS = 0x10000
+TEMPERATURE_SIGN_BIT = 0x8000
 
 # An X00 body has a ten-byte envelope: the body type inserted by the message
 # framework, a two-byte table, four reserved bytes, a format byte, and two more
@@ -166,8 +172,10 @@ def _envelope(table: int, format_code: int) -> bytearray:
     )
 
 
-class MessageQuery2010(MessageRequest):
-    """Query basic status with the exact vendor query envelope."""
+class C3TableQuery(MessageRequest):
+    """Query a single native X00 table."""
+
+    table: int
 
     def __init__(self, protocol_version: int = 0) -> None:
         """Initialize the model-specific status request."""
@@ -180,15 +188,38 @@ class MessageQuery2010(MessageRequest):
 
     @property
     def _body(self) -> bytearray:
-        return _envelope(BASIC_TABLE, 0)
+        return _envelope(self.table, 0)
+
+    def is_response(self, frame: bytes) -> bool:
+        """Ignore unsolicited status, acknowledgements and unrelated tables."""
+        start = MessageHeaderAA.HEADER_LENGTH
+        return (
+            len(frame) > start + ENVELOPE_LENGTH + 1
+            and frame[0] == ListTypes.AA
+            and frame[AA_DEVICE_TYPE_INDEX] == DeviceType.C3
+            and frame[AA_MESSAGE_TYPE_INDEX] == MessageType.query
+            and frame[start] == ListTypes.X00
+            and int.from_bytes(frame[start + 1 : start + 3], "big") == self.table
+        )
 
 
-class MessageQuery2F12(MessageQuery2010):
+class MessageQuery2010(C3TableQuery):
+    """Keep polling basic status because its limits are required for writes."""
+
+    table = BASIC_TABLE
+    suppress_on_timeout = False
+
+
+class MessageQuery2F12(C3TableQuery):
     """Query the vendor energy table without changing any settings."""
 
-    @property
-    def _body(self) -> bytearray:
-        return _envelope(ENERGY_TABLE, 0)
+    table = ENERGY_TABLE
+
+
+class MessageQueryTelemetry(C3TableQuery):
+    """Query the compact operating telemetry table."""
+
+    table = TELEMETRY_TABLE
 
 
 class MessageSet2010(MessageRequest):
@@ -483,28 +514,9 @@ class C3QuintupleBasicBody(C3TableBody):
         super().__init__(body, parsers)
 
 
-TELEMETRY_TABLE = 0x2F10
-SIGNED_TEMPERATURE_MODULUS = 0x10000
-TEMPERATURE_SIGN_BIT = 0x8000
-TEMPERATURE_VALUE_MASK = 0x7FFF
-
-
-class MessageQueryTelemetry(MessageQuery2010):
-    """Query the compact operating telemetry table."""
-
-    @property
-    def _body(self) -> bytearray:
-        return _envelope(TELEMETRY_TABLE, 0)
-
-
-def _telemetry_temperature(raw: bytearray) -> float | None:
-    """Decode compact temperature values while preserving unavailable probes."""
-    value = int.from_bytes(raw, "big")
-    if value in (INVALID_TEMPERATURE, 0xFFFF):
-        return None
-    return (
-        -(value & TEMPERATURE_VALUE_MASK) if value & TEMPERATURE_SIGN_BIT else value
-    ) / TEMPERATURE_SCALE
+def _optional_temperature(raw: bytearray) -> float | None:
+    """T1, Tw2 and Ta report all ones together on the captured 17100007."""
+    return None if raw == b"\xff\xff" else _temperature(raw)
 
 
 class C3NativeTelemetryBody(MessageBody):
@@ -514,21 +526,23 @@ class C3NativeTelemetryBody(MessageBody):
         """Register complete optional fields instead of accepting parser defaults."""
         parsers: list[ValueParser] = []
 
-        def temperature(name: str, offset: int) -> None:
+        def temperature(
+            name: str,
+            offset: int,
+            decode: Callable[[bytearray], float | None] = _temperature,
+        ) -> None:
             if len(body) >= offset + 2:
                 parsers.append(
-                    FunctionParser(
-                        name, offset, _telemetry_temperature, None, length_in_bytes=2
-                    )
+                    FunctionParser(name, offset, decode, None, length_in_bytes=2)
                 )
 
         if len(body) >= ENVELOPE_LENGTH and body[FORMAT_OFFSET] == 0:
             temperature("outdoor_temperature", 15)
             temperature("temp_tw_in", 19)
             temperature("temp_tw_out", 21)
-            temperature("temp_t1", 27)
-            temperature("temp_tw2", 29)
-            temperature("temp_ta", 37)
+            temperature("temp_t1", 27, _optional_temperature)
+            temperature("temp_tw2", 29, _optional_temperature)
+            temperature("temp_ta", 37, _optional_temperature)
         super().__init__(body, parsers)
 
 
