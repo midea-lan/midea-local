@@ -9,6 +9,8 @@ from midealocal.message import (
     IntParser,
     ListTypes,
     MessageBody,
+    MessageChecksum,
+    MessageHeaderAA,
     MessageRequest,
     MessageResponse,
     MessageType,
@@ -24,6 +26,9 @@ X31_TARGET_TEMPERATURE_HIGH_OFFSET = 18
 X31_TARGET_TEMPERATURE_LOW_OFFSET = 19
 X31_MIN_BODY_LENGTH = X31_TARGET_TEMPERATURE_LOW_OFFSET + 1
 
+AA_LENGTH_INDEX = 1
+AA_DEVICE_TYPE_INDEX = 2
+AA_MESSAGE_TYPE_INDEX = 9
 X00_MIN_BODY_LENGTH = 20
 X01_STATUS_OFFSET = 31
 X01_FLAGS_OFFSET = 32
@@ -788,6 +793,23 @@ class MessageQueryX01(MessageB1Base):
     @override
     def _body(self) -> bytearray:
         return bytearray([])
+
+
+class MessageQueryOvenStatus(MessageQueryX01):
+    """Match only the model-specific status query reply, not notifications."""
+
+    @override
+    def is_response(self, frame: bytes) -> bool:
+        """Return whether the frame is an X01 query reply."""
+        return (
+            len(frame) > MessageHeaderAA.HEADER_LENGTH + 1
+            and frame[0] == ListTypes.AA
+            and frame[AA_LENGTH_INDEX] == len(frame) - 1
+            and frame[AA_DEVICE_TYPE_INDEX] == DeviceType.B1
+            and frame[AA_MESSAGE_TYPE_INDEX] == MessageType.query
+            and frame[MessageHeaderAA.HEADER_LENGTH] == ListTypes.X01
+            and frame[-1:] == self.checksum(frame[1:-1], MessageChecksum.SUM)
+        )
 
 
 class MessageQueryX31(MessageB1Base):

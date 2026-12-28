@@ -1,14 +1,16 @@
 """Midea local B1 device."""
 
+import asyncio
 import logging
+from collections.abc import Sequence
 from enum import StrEnum
 from time import monotonic
 from typing import Any, ClassVar, Unpack, override
 
 from midealocal.const import DeviceType
-from midealocal.device import MideaDevice, MideaDeviceInitKwargs
+from midealocal.device import MideaDevice, MideaDeviceInitKwargs, ResponseException
 from midealocal.exceptions import SocketException
-from midealocal.message import ListTypes, MessageType
+from midealocal.message import ListTypes, MessageRequest, MessageType
 
 from .message import (
     MAX_OVEN_DURATION,
@@ -19,6 +21,7 @@ from .message import (
     MessageB1Response,
     MessageQuery,
     MessageQueryOvenClock,
+    MessageQueryOvenStatus,
     MessageQueryX01,
     MessageQueryX31,
     MessageSetOvenAdjustment,
@@ -226,6 +229,7 @@ class MideaB1Device(MideaDevice):
         self._oven_status_at: float | None = None
         self._oven_full_status = False
         self._oven_light_status_received = False
+        self._oven_confirmation_required = False
 
     def build_query(self) -> list[MessageQuery | MessageQueryX01 | MessageQueryX31]:
         """Midea B1 device build query.
@@ -245,10 +249,47 @@ class MideaB1Device(MideaDevice):
                     padded=self.model == "0TVN50R6",
                 ),
             ]
+        status_query = (
+            MessageQueryOvenStatus
+            if supports_oven_light(self.model, self._subtype)
+            else MessageQueryX01
+        )
         return [
             MessageQuery(self._message_protocol_version),
-            MessageQueryX01(self._message_protocol_version),
+            status_query(self._message_protocol_version),
         ]
+
+    @override
+    async def _refresh_query(
+        self,
+        cmd: MessageRequest,
+        check_protocol: bool,
+        real_cmds: Sequence[MessageRequest],
+    ) -> int:
+        """Serialize oven status queries and never retry an ambiguous reply."""
+        if not isinstance(cmd, MessageQueryOvenStatus):
+            return await super()._refresh_query(cmd, check_protocol, real_cmds)
+        name = type(cmd).__name__
+        if name in self._unsupported_protocol:
+            return int(cmd in real_cmds)
+        writer = self._writer
+        try:
+            self.build_send(cmd)
+            await self._wait_for_query_response(cmd)
+        except (TimeoutError, ResponseException):
+            self._disable_oven_status_query(name, writer)
+            return int(cmd in real_cmds)
+        except (asyncio.CancelledError, Exception):
+            self._disable_oven_status_query(name, writer)
+            raise
+        return 0
+
+    def _disable_oven_status_query(
+        self, name: str, writer: asyncio.StreamWriter | None
+    ) -> None:
+        if self._writer is writer:
+            self._unsupported_protocol.append(name)
+            self._require_oven_confirmation()
 
     def process_message(self, msg: bytes) -> dict[str, Any]:
         """Midea B1 device process message."""
@@ -294,12 +335,20 @@ class MideaB1Device(MideaDevice):
                 len(msg) >= OVEN_FULL_FRAME_LENGTH
                 and updates.get(DeviceAttributes.oven_controller_version) == "2.0.2"
             )
+            valid_status = (
+                len(msg) >= OVEN_GUARD_FRAME_LENGTH
+                and updates.get(DeviceAttributes.oven_execution_result) == "ok"
+            )
+            if (
+                valid_status
+                and self._oven_full_status
+                and isinstance(self._pending_query, MessageQueryOvenStatus)
+                and self._pending_query.is_response(msg)
+            ):
+                self._oven_confirmation_required = False
             self._oven_status_at = (
                 monotonic()
-                if (
-                    len(msg) >= OVEN_GUARD_FRAME_LENGTH
-                    and updates.get(DeviceAttributes.oven_execution_result) == "ok"
-                )
+                if valid_status and not self._oven_confirmation_required
                 else None
             )
         elif supports_oven_light(self.model, self._subtype) and (
@@ -349,8 +398,7 @@ class MideaB1Device(MideaDevice):
         """Request a pause and wait for status confirmation."""
         if not self.can_pause_oven:
             raise SocketException("Oven pause unavailable")
-        self._oven_status_at = None
-        self.build_send(MessageSetOvenPause())
+        self._send_guarded_oven_command(MessageSetOvenPause())
 
     @property
     def _oven_safe_control_ready(self) -> bool:
@@ -393,8 +441,17 @@ class MideaB1Device(MideaDevice):
         self._oven_status_at = None
         self._oven_full_status = False
 
-    def _invalidate_oven_connection_status(self) -> None:
+    def _require_oven_confirmation(self) -> None:
         self._invalidate_oven_status()
+        self._oven_confirmation_required = True
+
+    def _send_guarded_oven_command(self, command: MessageRequest) -> None:
+        self._require_oven_confirmation()
+        self.build_send(command)
+        self.request_refresh()
+
+    def _invalidate_oven_connection_status(self) -> None:
+        self._require_oven_confirmation()
         self._oven_light_status_received = False
 
     @override
@@ -497,8 +554,7 @@ class MideaB1Device(MideaDevice):
         if state is None:
             raise SocketException("Oven temperature adjustment unavailable")
         frame = MessageSetOvenAdjustment(code, state, temperature=temperature)
-        self._oven_status_at = None
-        self.build_send(frame)
+        self._send_guarded_oven_command(frame)
 
     def adjust_oven_duration(self, seconds: int) -> None:
         """Change the active cooking duration and await a status report."""
@@ -513,15 +569,13 @@ class MideaB1Device(MideaDevice):
         frame = MessageSetOvenAdjustment(
             self._attributes[DeviceAttributes.oven_program_code], state, seconds=seconds
         )
-        self._oven_status_at = None
-        self.build_send(frame)
+        self._send_guarded_oven_command(frame)
 
     def stop_oven(self) -> None:
         """Request cancellation without changing local status optimistically."""
         if not self.can_stop_oven or self._query_lock.locked():
             raise SocketException("Oven stop unavailable")
-        self._oven_status_at = None
-        self.build_send(MessageSetOvenState("cancel"))
+        self._send_guarded_oven_command(MessageSetOvenState("cancel"))
 
     def request_oven_clock(self) -> None:
         """Query the clock without modifying the appliance clock."""
@@ -553,8 +607,7 @@ class MideaB1Device(MideaDevice):
             and type(value) is bool
             and self.can_set_oven_child_lock
         ):
-            self._oven_status_at = None
-            self.build_send(MessageSetOvenChildLock(value))
+            self._send_guarded_oven_command(MessageSetOvenChildLock(value))
             return True
         return False
 
