@@ -2,18 +2,33 @@
 
 import logging
 from enum import StrEnum
+from time import monotonic
 from typing import Any, ClassVar, Unpack, override
 
 from midealocal.const import DeviceType
 from midealocal.device import MideaDevice, MideaDeviceInitKwargs
-from midealocal.message import ListTypes
+from midealocal.exceptions import SocketException
+from midealocal.message import ListTypes, MessageType
 
 from .message import (
+    MAX_OVEN_DURATION,
+    MIN_OVEN_DURATION,
+    OVEN_PROGRAM_RULES,
+    OVEN_RECIPE_NAMES,
     X31_SUBTYPE,
     MessageB1Response,
     MessageQuery,
+    MessageQueryOvenClock,
     MessageQueryX01,
     MessageQueryX31,
+    MessageSetOvenAdjustment,
+    MessageSetOvenChildLock,
+    MessageSetOvenLight,
+    MessageSetOvenPause,
+    MessageSetOvenState,
+    supports_oven_light,
+    validate_oven_duration,
+    validate_oven_temperature,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,6 +47,71 @@ class DeviceAttributes(StrEnum):
     tank_ejected = "tank_ejected"
     water_change_reminder = "water_change_reminder"
     water_shortage = "water_shortage"
+    oven_light = "oven_light"
+    oven_work_status = "oven_work_status"
+    oven_program_code = "oven_program_code"
+    oven_target_upper = "oven_target_upper"
+    oven_target_lower = "oven_target_lower"
+    oven_current_upper = "oven_current_upper"
+    oven_current_lower = "oven_current_lower"
+    oven_cooking_duration = "oven_cooking_duration"
+    oven_remaining_seconds = "oven_remaining_seconds"
+    oven_child_lock = "oven_child_lock"
+    oven_preheat = "oven_preheat"
+    oven_fault = "oven_fault"
+    oven_high_temperature_lock = "oven_high_temperature_lock"
+    oven_high_temperature_work = "oven_high_temperature_work"
+    oven_high_temperature = "oven_high_temperature"
+    oven_hot_wind = "oven_hot_wind"
+    oven_ramadan = "oven_ramadan"
+    oven_long_run = "oven_long_run"
+    oven_recipe_id = "oven_recipe_id"
+    oven_stage_count = "oven_stage_count"
+    oven_stage_number = "oven_stage_number"
+    oven_controller_version = "oven_controller_version"
+    oven_ota = "oven_ota"
+    oven_clock = "oven_clock"
+    oven_clock_source = "oven_clock_source"
+    oven_execution_result = "oven_execution_result"
+    oven_probe_active = "oven_probe_active"
+    oven_probe_mode = "oven_probe_mode"
+    oven_recipe_name = "oven_recipe_name"
+
+
+OVEN_ATTRIBUTES = (
+    DeviceAttributes.oven_work_status,
+    DeviceAttributes.oven_program_code,
+    DeviceAttributes.oven_target_upper,
+    DeviceAttributes.oven_target_lower,
+    DeviceAttributes.oven_current_upper,
+    DeviceAttributes.oven_current_lower,
+    DeviceAttributes.oven_cooking_duration,
+    DeviceAttributes.oven_remaining_seconds,
+    DeviceAttributes.oven_child_lock,
+    DeviceAttributes.oven_preheat,
+    DeviceAttributes.oven_fault,
+    DeviceAttributes.oven_high_temperature_lock,
+    DeviceAttributes.oven_high_temperature_work,
+    DeviceAttributes.oven_high_temperature,
+    DeviceAttributes.oven_hot_wind,
+    DeviceAttributes.oven_ramadan,
+    DeviceAttributes.oven_long_run,
+    DeviceAttributes.oven_recipe_id,
+    DeviceAttributes.oven_stage_count,
+    DeviceAttributes.oven_stage_number,
+    DeviceAttributes.oven_controller_version,
+    DeviceAttributes.oven_ota,
+    DeviceAttributes.oven_clock,
+    DeviceAttributes.oven_clock_source,
+    DeviceAttributes.oven_execution_result,
+    DeviceAttributes.oven_probe_active,
+    DeviceAttributes.oven_probe_mode,
+    DeviceAttributes.oven_recipe_name,
+)
+OVEN_FULL_FRAME_LENGTH = 61
+OVEN_GUARD_FRAME_LENGTH = 46
+OVEN_LOCK_FRESHNESS = 60
+OVEN_CONTROL_FRESHNESS = 30
 
 
 class MideaB1Device(MideaDevice):
@@ -138,6 +218,14 @@ class MideaB1Device(MideaDevice):
             },
         )
 
+        if supports_oven_light(self.model, self._subtype):
+            self._attributes[DeviceAttributes.oven_light] = None
+            self._attributes.update(dict.fromkeys(OVEN_ATTRIBUTES))
+        if supports_oven_light(self.model, self._subtype):
+            self.set_refresh_interval(15)
+        self._oven_status_at: float | None = None
+        self._oven_full_status = False
+
     def build_query(self) -> list[MessageQuery | MessageQueryX01 | MessageQueryX31]:
         """Midea B1 device build query.
 
@@ -177,10 +265,14 @@ class MideaB1Device(MideaDevice):
             if (
                 message.body_type == ListTypes.X01
                 and self.model == "711001F5"
-                and self._subtype == 0
+                and self._subtype in (0, 1)
                 and isinstance(variant, int)
             ):
                 program = self._programs_711001f5.get((mode, variant))
+                if supports_oven_light(self.model, self._subtype):
+                    program = {(0x7C, 0): "pyrolytic", (0xA1, 0): "auto_menu"}.get(
+                        (mode, variant), program
+                    )
             elif message.body_type == ListTypes.X31:
                 if self.model == "0TVN50R6":
                     program = self._programs_0tvn50r6.get(mode)
@@ -190,11 +282,251 @@ class MideaB1Device(MideaDevice):
             self._attributes[DeviceAttributes.program] = program
             updates[DeviceAttributes.program.value] = program
 
+        if (
+            supports_oven_light(self.model, self._subtype)
+            and message.body_type == ListTypes.X01
+            and message.message_type in (MessageType.query, MessageType.notify1)
+        ):
+            self._oven_full_status = (
+                len(msg) >= OVEN_FULL_FRAME_LENGTH
+                and updates.get(DeviceAttributes.oven_controller_version) == "2.0.2"
+            )
+            self._oven_status_at = (
+                monotonic()
+                if (
+                    len(msg) >= OVEN_GUARD_FRAME_LENGTH
+                    and updates.get(DeviceAttributes.oven_execution_result) == "ok"
+                )
+                else None
+            )
+        elif supports_oven_light(self.model, self._subtype) and updates.get(
+            DeviceAttributes.oven_execution_result
+        ) not in (None, "ok"):
+            self._oven_status_at = None
+            self._oven_full_status = False
         return updates
+
+    @property
+    def can_set_oven_child_lock(self) -> bool:
+        """Return whether a fresh idle status permits changing the child lock."""
+        return (
+            supports_oven_light(self.model, self._subtype)
+            and self._message_protocol_version == 0
+            and self.available
+            and self._oven_full_status
+            and self._oven_status_at is not None
+            and monotonic() - self._oven_status_at < OVEN_LOCK_FRESHNESS
+            and self._attributes.get(DeviceAttributes.oven_work_status)
+            in ("idle", "standby")
+            and self._attributes.get(DeviceAttributes.door) is False
+            and self._attributes.get(DeviceAttributes.oven_fault) is False
+            and self._attributes.get(DeviceAttributes.oven_ramadan) is False
+            and self._attributes.get(DeviceAttributes.oven_high_temperature_lock)
+            is False
+            and self._attributes.get(DeviceAttributes.oven_high_temperature_work)
+            is False
+            and self._attributes.get(DeviceAttributes.oven_high_temperature) is False
+            and type(self._attributes.get(DeviceAttributes.oven_child_lock)) is bool
+        )
+
+    @property
+    def can_pause_oven(self) -> bool:
+        """Return whether active cooking can be paused."""
+        return (
+            (self._oven_manual_control_ready or self._oven_known_recipe_ready)
+            and self._attributes.get(DeviceAttributes.oven_work_status) == "working"
+            and not self._query_lock.locked()
+        )
+
+    def pause_oven(self) -> None:
+        """Request a pause and wait for status confirmation."""
+        if not self.can_pause_oven:
+            raise SocketException("Oven pause unavailable")
+        self._oven_status_at = None
+        self.build_send(MessageSetOvenPause())
+
+    @property
+    def _oven_safe_control_ready(self) -> bool:
+        return (
+            supports_oven_light(self.model, self._subtype)
+            and self._message_protocol_version == 0
+            and self.available
+            and self._oven_full_status
+            and self._oven_status_at is not None
+            and monotonic() - self._oven_status_at < OVEN_CONTROL_FRESHNESS
+            and self._attributes.get(DeviceAttributes.oven_execution_result) == "ok"
+            and self._attributes.get(DeviceAttributes.oven_stage_count) == 1
+            and self._attributes.get(DeviceAttributes.oven_stage_number) == 1
+            and all(
+                self._attributes.get(key) is False
+                for key in (
+                    DeviceAttributes.door,
+                    DeviceAttributes.oven_fault,
+                    DeviceAttributes.oven_child_lock,
+                    DeviceAttributes.oven_ramadan,
+                    DeviceAttributes.oven_high_temperature_lock,
+                    DeviceAttributes.oven_high_temperature_work,
+                    DeviceAttributes.oven_high_temperature,
+                    DeviceAttributes.oven_probe_active,
+                    DeviceAttributes.oven_probe_mode,
+                )
+            )
+        )
+
+    @property
+    def _oven_manual_control_ready(self) -> bool:
+        return (
+            self._oven_safe_control_ready
+            and self._attributes.get(DeviceAttributes.oven_program_code)
+            in OVEN_PROGRAM_RULES
+            and self._attributes.get(DeviceAttributes.oven_recipe_id) is None
+        )
+
+    @override
+    def set_available(self, available: bool = True) -> None:
+        """Invalidate oven control status after a disconnect."""
+        if not available:
+            self._oven_status_at = None
+            self._oven_full_status = False
+        super().set_available(available)
+
+    @property
+    def _oven_known_recipe_ready(self) -> bool:
+        return (
+            self._oven_safe_control_ready
+            and self._attributes.get(DeviceAttributes.oven_program_code) == "A100"
+            and self._attributes.get(DeviceAttributes.oven_recipe_id)
+            in OVEN_RECIPE_NAMES
+        )
+
+    @property
+    def oven_adjustment_state(self) -> str | None:
+        """Return the manufacturer editing state for active cooking."""
+        if (
+            not self._oven_manual_control_ready
+            or self._attributes.get(DeviceAttributes.oven_work_status) != "working"
+        ):
+            return None
+        return {
+            "off": "working",
+            "preheating": "preheating",
+            "finished": "preheatEnd",
+        }.get(str(self._attributes.get(DeviceAttributes.oven_preheat)))
+
+    @property
+    def oven_temperature_options(self) -> tuple[int, ...]:
+        """Return allowed setpoints for the current cooking programme."""
+        state = self.oven_adjustment_state
+        if state is None:
+            return ()
+        rule = OVEN_PROGRAM_RULES[self._attributes[DeviceAttributes.oven_program_code]]
+        if state not in rule["temperature_editable"]:
+            return ()
+        return tuple(
+            v for lo, hi, step in rule["ranges"] for v in range(lo, hi + 1, step)
+        )
+
+    @property
+    def can_adjust_oven_temperature(self) -> bool:
+        """Return whether the active temperature can be adjusted."""
+        value = self._attributes.get(DeviceAttributes.target_temperature)
+        return type(value) is int and value in self.oven_temperature_options
+
+    @property
+    def can_adjust_oven_duration(self) -> bool:
+        """Return whether the active cooking duration can be adjusted."""
+        state = self.oven_adjustment_state
+        if (
+            state is None
+            or self._attributes.get(DeviceAttributes.oven_long_run) is not False
+        ):
+            return False
+        rule = OVEN_PROGRAM_RULES[self._attributes[DeviceAttributes.oven_program_code]]
+        value = self._attributes.get(DeviceAttributes.oven_cooking_duration)
+        return (
+            state in rule["duration_editable"]
+            and type(value) is int
+            and MIN_OVEN_DURATION <= value <= MAX_OVEN_DURATION
+        )
+
+    @property
+    def can_stop_oven(self) -> bool:
+        """Return whether a recognised cooking cycle can be stopped."""
+        return (
+            self._oven_manual_control_ready or self._oven_known_recipe_ready
+        ) and self._attributes.get(DeviceAttributes.oven_work_status) in (
+            "working",
+            "paused",
+        )
+
+    def adjust_oven_temperature(self, temperature: int) -> None:
+        """Change the active cooking temperature and await a status report."""
+        if not self.can_adjust_oven_temperature or self._query_lock.locked():
+            raise SocketException("Oven temperature adjustment unavailable")
+        code = self._attributes[DeviceAttributes.oven_program_code]
+        validate_oven_temperature(code, temperature)
+        if temperature == self._attributes[DeviceAttributes.target_temperature]:
+            return
+        state = self.oven_adjustment_state
+        if state is None:
+            raise SocketException("Oven temperature adjustment unavailable")
+        frame = MessageSetOvenAdjustment(code, state, temperature=temperature)
+        self._oven_status_at = None
+        self.build_send(frame)
+
+    def adjust_oven_duration(self, seconds: int) -> None:
+        """Change the active cooking duration and await a status report."""
+        if not self.can_adjust_oven_duration or self._query_lock.locked():
+            raise SocketException("Oven duration adjustment unavailable")
+        validate_oven_duration(seconds)
+        if seconds == self._attributes[DeviceAttributes.oven_cooking_duration]:
+            return
+        state = self.oven_adjustment_state
+        if state is None:
+            raise SocketException("Oven duration adjustment unavailable")
+        frame = MessageSetOvenAdjustment(
+            self._attributes[DeviceAttributes.oven_program_code], state, seconds=seconds
+        )
+        self._oven_status_at = None
+        self.build_send(frame)
+
+    def stop_oven(self) -> None:
+        """Request cancellation without changing local status optimistically."""
+        if not self.can_stop_oven or self._query_lock.locked():
+            raise SocketException("Oven stop unavailable")
+        self._oven_status_at = None
+        self.build_send(MessageSetOvenState("cancel"))
+
+    def request_oven_clock(self) -> None:
+        """Query the clock without modifying the appliance clock."""
+        if (
+            not supports_oven_light(self.model, self._subtype)
+            or self._message_protocol_version != 0
+            or not self.available
+            or self._query_lock.locked()
+        ):
+            raise SocketException("Oven clock query unavailable")
+        self.build_send(MessageQueryOvenClock())
 
     @override
     def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
         """Midea B1 device set attribute."""
+        if (
+            attr == DeviceAttributes.oven_light
+            and supports_oven_light(self.model, self._subtype)
+            and self._message_protocol_version == 0
+            and type(value) is bool
+        ):
+            self.build_send(MessageSetOvenLight(value))
+            return True
+        if (
+            attr == DeviceAttributes.oven_child_lock
+            and type(value) is bool
+            and self.can_set_oven_child_lock
+        ):
+            self._oven_status_at = None
+            self.build_send(MessageSetOvenChildLock(value))
+            return True
         return False
 
 
