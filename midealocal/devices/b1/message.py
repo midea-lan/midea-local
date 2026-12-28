@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Midea local B1 message."""
 
 from midealocal.const import MAX_BYTE_VALUE, DeviceType
