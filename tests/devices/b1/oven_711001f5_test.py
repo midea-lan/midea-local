@@ -1,10 +1,11 @@
 """Regression tests for the 711001F5 subtype-one oven."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from midealocal.const import ProtocolVersion
+from midealocal.device import MideaDevice
 from midealocal.devices.b1 import DeviceAttributes, MideaB1Device
 from midealocal.devices.b1.message import (
     OVEN_PROGRAM_RULES,
@@ -341,3 +342,142 @@ def test_programme_specific_editing() -> None:
     assert bool(device.can_adjust_oven_duration)
     device.process_message(frame({7: 162, 8: 0, 14: 140}, active=True))
     assert device.oven_temperature_options == (140, 160, 180, 200, 220, 240)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+async def test_socket_teardown_invalidates_status(active: bool) -> None:
+    """The supervisor can close a socket without disabling the device."""
+    device = make_device()
+    writer = MagicMock()
+    writer.wait_closed = AsyncMock()
+    device._writer = writer
+    status = frame(active=active)
+    device.process_message(status)
+    assert bool(device.can_stop_oven if active else device.can_set_oven_child_lock)
+    await device.close_socket()
+    writer.close.assert_called_once()
+    writer.wait_closed.assert_awaited_once()
+    assert device.available
+    assert not bool(device._writer)
+    assert not device.can_set_oven_child_lock
+    assert not device.can_stop_oven
+    assert not device.can_pause_oven
+    assert not device.can_adjust_oven_temperature
+    assert not device.can_adjust_oven_duration
+    with patch.object(device, "build_send") as send:
+        device.set_attribute(DeviceAttributes.oven_child_lock, True)
+        device.set_attribute(DeviceAttributes.oven_light, True)
+        with pytest.raises(SocketException):
+            device.stop_oven()
+        send.assert_not_called()
+    device.process_message(status)
+    assert bool(device.can_stop_oven if active else device.can_set_oven_child_lock)
+
+
+@pytest.mark.asyncio
+async def test_connect_invalidates_previous_status() -> None:
+    """A new connection cannot inherit write readiness even without teardown."""
+    device = make_device()
+    device.process_message(frame(active=True))
+    assert bool(device.can_stop_oven)
+    with patch.object(MideaDevice, "connect", return_value=True) as connect:
+        assert await device.connect(check_protocol=True)
+        connect.assert_awaited_once_with(check_protocol=True)
+    assert device.available
+    assert not device.can_stop_oven
+    device.process_message(frame(active=True))
+    assert bool(device.can_stop_oven)
+
+
+@pytest.mark.parametrize("message_type", [3, 4])
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("door_open", [False, True])
+def test_legacy_x00_is_telemetry_only(
+    message_type: int, active: bool, door_open: bool
+) -> None:
+    """Legacy messages retain telemetry but cannot authorise guarded commands."""
+    device = make_device()
+    body = {0: 0, 1: 3, 6: 1, 7: 15, 16: 0x02 if door_open else 0, 19: 42}
+    data = bytearray(frame(body, length=20))
+    data[9] = message_type
+    data[-1] = (-sum(data[1:-1])) & 0xFF
+    for previous_status in (False, True):
+        if previous_status:
+            device.process_message(frame(active=active))
+            assert bool(
+                device.can_stop_oven if active else device.can_set_oven_child_lock
+            )
+        updates = device.process_message(bytes(data))
+        assert updates[DeviceAttributes.door] is door_open
+        assert updates[DeviceAttributes.status] == "working"
+        assert updates[DeviceAttributes.time_remaining] == 75
+        assert updates[DeviceAttributes.current_temperature] == 42
+        assert DeviceAttributes.oven_light not in updates
+        assert device._oven_status_at is None
+        assert not device._oven_full_status
+        if not previous_status:
+            with patch.object(device, "build_send") as send:
+                device.set_attribute(DeviceAttributes.oven_light, True)
+                device.set_attribute(DeviceAttributes.oven_child_lock, True)
+                send.assert_not_called()
+        assert not device.can_set_oven_child_lock
+        assert not device.can_stop_oven
+        assert not device.can_pause_oven
+        assert not device.can_adjust_oven_temperature
+        assert not device.can_adjust_oven_duration
+    device.process_message(frame(active=active))
+    assert bool(device.can_stop_oven if active else device.can_set_oven_child_lock)
+
+
+def test_truncated_legacy_status_invalidates_readiness() -> None:
+    """Do not decode incomplete legacy telemetry or retain write readiness."""
+    device = make_device()
+    device.process_message(frame(active=True))
+    assert bool(device.can_stop_oven)
+    assert not device.process_message(frame({0: 0}, length=19))
+    assert not device.can_stop_oven
+
+
+@pytest.mark.asyncio
+async def test_query_lock_blocks_writes() -> None:
+    """Never interleave writes with a connection protocol query."""
+    device = make_device()
+    device.process_message(CAPTURED_OFF)
+    with patch.object(device, "build_send") as send:
+        async with device._query_lock:
+            assert not device.can_set_oven_child_lock
+            device.set_attribute(DeviceAttributes.oven_child_lock, True)
+            device.set_attribute(DeviceAttributes.oven_light, True)
+            device.process_message(frame(active=True))
+            for action in (
+                device.pause_oven,
+                device.stop_oven,
+                device.request_oven_clock,
+                lambda: device.adjust_oven_temperature(120),
+                lambda: device.adjust_oven_duration(1800),
+            ):
+                with pytest.raises(SocketException):
+                    action()
+            send.assert_not_called()
+        device.process_message(CAPTURED_OFF)
+        device.set_attribute(DeviceAttributes.oven_light, True)
+        device.set_attribute(DeviceAttributes.oven_child_lock, True)
+        assert send.call_count == 2
+
+
+def test_unavailable_light_cannot_send() -> None:
+    """Reject the light write even if an unavailable device retains a writer."""
+    device = make_device()
+    device._writer = MagicMock()
+    device.process_message(CAPTURED_OFF)
+    device.set_available(False)
+    with patch.object(device, "build_send") as send:
+        device.set_attribute(DeviceAttributes.oven_light, True)
+        send.assert_not_called()
+        device.set_available(True)
+        device.set_attribute(DeviceAttributes.oven_light, True)
+        send.assert_not_called()
+        device.process_message(CAPTURED_OFF)
+        device.set_attribute(DeviceAttributes.oven_light, True)
+        send.assert_called_once()

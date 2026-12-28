@@ -225,6 +225,7 @@ class MideaB1Device(MideaDevice):
             self.set_refresh_interval(15)
         self._oven_status_at: float | None = None
         self._oven_full_status = False
+        self._oven_light_status_received = False
 
     def build_query(self) -> list[MessageQuery | MessageQueryX01 | MessageQueryX31]:
         """Midea B1 device build query.
@@ -287,6 +288,8 @@ class MideaB1Device(MideaDevice):
             and message.body_type == ListTypes.X01
             and message.message_type in (MessageType.query, MessageType.notify1)
         ):
+            if type(updates.get(DeviceAttributes.oven_light)) is bool:
+                self._oven_light_status_received = True
             self._oven_full_status = (
                 len(msg) >= OVEN_FULL_FRAME_LENGTH
                 and updates.get(DeviceAttributes.oven_controller_version) == "2.0.2"
@@ -299,11 +302,14 @@ class MideaB1Device(MideaDevice):
                 )
                 else None
             )
-        elif supports_oven_light(self.model, self._subtype) and updates.get(
-            DeviceAttributes.oven_execution_result
-        ) not in (None, "ok"):
-            self._oven_status_at = None
-            self._oven_full_status = False
+        elif supports_oven_light(self.model, self._subtype) and (
+            (
+                message.body_type == ListTypes.X00
+                and message.message_type in (MessageType.query, MessageType.notify1)
+            )
+            or updates.get(DeviceAttributes.oven_execution_result) not in (None, "ok")
+        ):
+            self._invalidate_oven_status()
         return updates
 
     @property
@@ -313,6 +319,7 @@ class MideaB1Device(MideaDevice):
             supports_oven_light(self.model, self._subtype)
             and self._message_protocol_version == 0
             and self.available
+            and not self._query_lock.locked()
             and self._oven_full_status
             and self._oven_status_at is not None
             and monotonic() - self._oven_status_at < OVEN_LOCK_FRESHNESS
@@ -382,12 +389,31 @@ class MideaB1Device(MideaDevice):
             and self._attributes.get(DeviceAttributes.oven_recipe_id) is None
         )
 
+    def _invalidate_oven_status(self) -> None:
+        self._oven_status_at = None
+        self._oven_full_status = False
+
+    def _invalidate_oven_connection_status(self) -> None:
+        self._invalidate_oven_status()
+        self._oven_light_status_received = False
+
+    @override
+    async def connect(self, check_protocol: bool = False) -> bool:
+        """Require fresh status when establishing a connection."""
+        self._invalidate_oven_connection_status()
+        return await super().connect(check_protocol=check_protocol)
+
+    @override
+    async def close_socket(self) -> None:
+        """Discard oven write readiness before closing the connection."""
+        self._invalidate_oven_connection_status()
+        await super().close_socket()
+
     @override
     def set_available(self, available: bool = True) -> None:
         """Invalidate oven control status after a disconnect."""
         if not available:
-            self._oven_status_at = None
-            self._oven_full_status = False
+            self._invalidate_oven_connection_status()
         super().set_available(available)
 
     @property
@@ -515,6 +541,9 @@ class MideaB1Device(MideaDevice):
             attr == DeviceAttributes.oven_light
             and supports_oven_light(self.model, self._subtype)
             and self._message_protocol_version == 0
+            and self.available
+            and self._oven_light_status_received
+            and not self._query_lock.locked()
             and type(value) is bool
         ):
             self.build_send(MessageSetOvenLight(value))

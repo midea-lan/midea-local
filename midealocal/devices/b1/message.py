@@ -24,6 +24,7 @@ X31_TARGET_TEMPERATURE_HIGH_OFFSET = 18
 X31_TARGET_TEMPERATURE_LOW_OFFSET = 19
 X31_MIN_BODY_LENGTH = X31_TARGET_TEMPERATURE_LOW_OFFSET + 1
 
+X00_MIN_BODY_LENGTH = 20
 X01_STATUS_OFFSET = 31
 X01_FLAGS_OFFSET = 32
 X01_MIN_BODY_LENGTH = X01_FLAGS_OFFSET + 1
@@ -947,9 +948,13 @@ class MessageB1Response(MessageResponse):
                         subtype5=subtype == X31_SUBTYPE and model != "0TVN50R6",
                     ),
                 )
-            elif supports_oven_light(model, subtype):
-                if self.body_type == ListTypes.X04:
-                    self.set_body(B1OvenClockBody(super().body))
-            else:
+            elif (
+                supports_oven_light(model, subtype) and self.body_type == ListTypes.X04
+            ):
+                self.set_body(B1OvenClockBody(super().body))
+            elif not supports_oven_light(model, subtype) or (
+                self.body_type == ListTypes.X00
+                and len(super().body) >= X00_MIN_BODY_LENGTH
+            ):
                 self.set_body(B1MessageBody(super().body))
         self.set_attr()
