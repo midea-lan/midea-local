@@ -33,6 +33,7 @@ from .message import (
     BCD_ENERGY_FORMATS,
     FOLLOW_ME_MAX_TEMPERATURE,
     FOLLOW_ME_MIN_TEMPERATURE,
+    TOSHIBA_PROTOCOL_VERSION,
     ACFanSpeed,
     ACSwingMode,
     DeviceAttributes,
@@ -60,7 +61,10 @@ from .message import (
     MessageSubProtocolResetFilter,
     MessageSubProtocolSet,
     MessageToggleDisplay,
+    MessageToshibaSet,
     PowerFormats,
+    ToshibaBreezelessDirection,
+    ToshibaDehumidifyMode,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -147,6 +151,35 @@ STALE_C0_TEMPERATURE_ATTRIBUTES = (
     DeviceAttributes.indoor_temperature,
     DeviceAttributes.outdoor_temperature,
 )
+
+# Toshiba IoLife units (manufacturer code 0008) speak their own property
+# protocol; see ToshibaPropertyTags.
+# Setpoint range of the Toshiba IoLife target_temperature property, in degrees C.
+TOSHIBA_MIN_TARGET_TEMPERATURE = 16.0
+TOSHIBA_MAX_TARGET_TEMPERATURE = 32.0
+# Upper bound the Toshiba IoLife firmware accepts for a deflector angle.
+TOSHIBA_MAX_WIND_ANGLE = 100
+# The app's keep-as-is marker for a deflector axis, which the firmware refuses.
+TOSHIBA_WIND_ANGLE_UNCHANGED = 0xFF
+
+
+def _toshiba_wind_angle(
+    angles: Mapping[int, str],
+    value: bool | float | str,
+) -> int | None:
+    """Resolve a deflector position name (or a raw 0-100 value) to its byte."""
+    for raw, name in angles.items():
+        if name == value:
+            return raw
+    try:
+        raw_value = float(value)
+    except (TypeError, ValueError):
+        return None
+    # Check before truncating, so 100.9 or -0.9 is refused rather than clamped;
+    # NaN and infinities fail the comparison too.
+    if not 0 <= raw_value <= TOSHIBA_MAX_WIND_ANGLE:
+        return None
+    return int(raw_value)
 
 
 class MideaACDevice(MideaClimateDevice):
@@ -264,6 +297,11 @@ class MideaACDevice(MideaClimateDevice):
     _bb_unsupported_presets: ClassVar[frozenset[MideaPreset]] = frozenset(
         {MideaPreset.COMFORT, MideaPreset.AWAY},
     )
+    # Toshiba IoLife comfort_mode (0x55) is inert on the units tested (model
+    # 0000000F, device-tested in every mode), so only eco is offered.
+    _toshiba_preset_attributes: ClassVar[dict[MideaPreset, str]] = {
+        MideaPreset.ECO: DeviceAttributes.eco_mode,
+    }
 
     _swing_modes: ClassVar[dict[ACSwingMode, tuple[bool, bool]]] = {
         ACSwingMode.OFF: (False, False),
@@ -440,6 +478,90 @@ class MideaACDevice(MideaClimateDevice):
                 DeviceAttributes.error_code,
             ]
         )
+        if self.is_toshiba:
+            self._init_toshiba()
+
+    def _init_toshiba(self) -> None:
+        """Narrow the device to what a Toshiba IoLife unit supports."""
+        # The Toshiba firmware never answers MessageQueryAppliance, so skip it
+        # rather than spending a failed query on every connect (close_socket
+        # keeps it off across reconnects).
+        self._appliance_query = False
+        self._is_filter_reset_supported = False
+        self._attributes = {
+            DeviceAttributes.prompt_tone: True,
+            DeviceAttributes.power: False,
+            DeviceAttributes.mode: 0,
+            DeviceAttributes.target_temperature: 24.0,
+            DeviceAttributes.min_temperature: self._exceptions.get(
+                "min_temperature",
+                TOSHIBA_MIN_TARGET_TEMPERATURE,
+            ),
+            DeviceAttributes.max_temperature: self._exceptions.get(
+                "max_temperature",
+                TOSHIBA_MAX_TARGET_TEMPERATURE,
+            ),
+            DeviceAttributes.fan_speed: 102,
+            DeviceAttributes.swing_vertical: False,
+            DeviceAttributes.swing_horizontal: False,
+            DeviceAttributes.wind_ud_angle: None,
+            DeviceAttributes.wind_lr_angle: None,
+            DeviceAttributes.indoor_temperature: None,
+            DeviceAttributes.outdoor_temperature: None,
+            DeviceAttributes.indoor_humidity: None,
+            DeviceAttributes.eco_mode: False,
+            DeviceAttributes.anion: False,
+            DeviceAttributes.dry: False,
+            DeviceAttributes.screen_display: False,
+            DeviceAttributes.breezeless: False,
+            DeviceAttributes.breezeless_direction: None,
+            DeviceAttributes.self_clean: False,
+            DeviceAttributes.clean_manual: False,
+            DeviceAttributes.cleaning: False,
+            DeviceAttributes.dehumidify: None,
+            DeviceAttributes.full_dust: False,
+            DeviceAttributes.error_code: 0,
+        }
+        # Written values show at once. The mode, setpoint, deflector angles and
+        # screen_display are left out: a write shows them as a status reports
+        # them (a mode number, the setpoint in steps, a position name, an
+        # on/off) instead of as the value written.
+        self._settable_attributes = [
+            DeviceAttributes.prompt_tone,
+            DeviceAttributes.power,
+            DeviceAttributes.fan_speed,
+            DeviceAttributes.swing_vertical,
+            DeviceAttributes.swing_horizontal,
+            DeviceAttributes.eco_mode,
+            DeviceAttributes.anion,
+            DeviceAttributes.dry,
+            DeviceAttributes.breezeless,
+            DeviceAttributes.breezeless_direction,
+            DeviceAttributes.self_clean,
+            DeviceAttributes.clean_manual,
+            DeviceAttributes.dehumidify,
+        ]
+        # The protocol has no capability query, so report what every IoLife unit
+        # has; MideaACDevice.attributes hides capability-gated attributes not
+        # listed here.
+        self._capabilities = {
+            "anion": True,
+            "display_control": True,
+            "half_degree_steps": True,
+            "humidity": True,
+            "swing_horizontal_angle": True,
+            "swing_vertical_angle": True,
+        }
+        # Raw deflector angles as last reported or written. The attributes hold
+        # names, which cannot represent auto (0xF0) or an angle between steps.
+        self._toshiba_wind_angles: dict[DeviceAttributes, int] = {}
+
+    @override
+    async def close_socket(self) -> None:
+        """Close socket, keeping the appliance query off for Toshiba IoLife units."""
+        await super().close_socket()
+        if self.is_toshiba:
+            self._appliance_query = False
 
     @property
     @override
@@ -450,6 +572,8 @@ class MideaACDevice(MideaClimateDevice):
         doesn't serialize comfort_mode/frost_protect, so those commands
         would have no effect.
         """
+        if self.is_toshiba:
+            return MideaACDevice._toshiba_preset_attributes
         if self._used_subprotocol:
             return {
                 preset: attr
@@ -476,6 +600,8 @@ class MideaACDevice(MideaClimateDevice):
     @override
     def reset_filter(self) -> None:
         """Reset filter timer."""
+        if self.is_toshiba:
+            return
         messages: list[
             MessageGeneralSet | MessageSubProtocolResetFilter | MessageNewProtocolSet
         ] = []
@@ -527,7 +653,8 @@ class MideaACDevice(MideaClimateDevice):
             return MideaHVACAction.OFF
         if hvac_mode == DeviceHVACMode.FAN_ONLY:
             return MideaHVACAction.FAN
-        frequency = self._attributes[DeviceAttributes.compressor_frequency]
+        # Toshiba IoLife units do not report the compressor frequency at all.
+        frequency = self._attributes.get(DeviceAttributes.compressor_frequency)
         if not isinstance(frequency, int):
             return None
         if frequency == 0:
@@ -707,6 +834,20 @@ class MideaACDevice(MideaClimateDevice):
         """Midea AC device wind_ud_angle."""
         return list(MideaACDevice._wind_ud_angles.values())
 
+    @property
+    def breezeless_directions(self) -> list[str]:
+        """Selectable breezeless directions (Toshiba IoLife units only)."""
+        if not self.is_toshiba:
+            return []
+        return [direction.name for direction in ToshibaBreezelessDirection]
+
+    @property
+    def dehumidify_modes(self) -> list[str]:
+        """Selectable dry-mode dehumidify modes (Toshiba IoLife units only)."""
+        if not self.is_toshiba:
+            return []
+        return [mode.name for mode in ToshibaDehumidifyMode]
+
     def _active_rate_selects(self) -> dict[int, str]:
         """Midea AC device rate_select gear map for the reported gear count.
 
@@ -744,6 +885,8 @@ class MideaACDevice(MideaClimateDevice):
 
     def build_query(self) -> list[ACQuery]:
         """Midea AC device build query."""
+        if self.is_toshiba:
+            return [MessageQuery(TOSHIBA_PROTOCOL_VERSION, header_type=ListTypes.X55)]
         if self._used_subprotocol:
             # BB responses are independent status groups. Query each group with
             # its own identity so an unsupported response for one group does not
@@ -786,6 +929,8 @@ class MideaACDevice(MideaClimateDevice):
             self._uses_new_protocol_temperature,
         )
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
+        if self.is_toshiba:
+            return self._process_toshiba_message(message)
         new_status: dict[str, Any] = {}
         has_fresh_air = False
         body_type = getattr(message, "body_type", None)
@@ -893,6 +1038,25 @@ class MideaACDevice(MideaClimateDevice):
         new_status.update(self._refresh_temperature_limits(message))
         new_status.update(self._update_capabilities(message))
         return new_status
+
+    def _process_toshiba_message(self, message: MessageACResponse) -> dict[str, Any]:
+        """Apply a Toshiba IoLife status frame."""
+        for attr in (DeviceAttributes.wind_ud_angle, DeviceAttributes.wind_lr_angle):
+            angle = getattr(message, attr.value, None)
+            # 0xFF cannot be resent with the other axis, so it counts as unknown.
+            if angle == TOSHIBA_WIND_ANGLE_UNCHANGED:
+                self._toshiba_wind_angles.pop(attr, None)
+            elif angle is not None:
+                self._toshiba_wind_angles[attr] = angle
+        return self.update_attributes_from_message(
+            message,
+            {
+                # .get leaves an unlisted raw value as None -- notably the auto
+                # position, which is deliberately not a selectable option.
+                DeviceAttributes.wind_lr_angle: MideaACDevice._wind_lr_angles.get,
+                DeviceAttributes.wind_ud_angle: MideaACDevice._wind_ud_angles.get,
+            },
+        )
 
     @staticmethod
     def _fresh_air_mode(
@@ -1252,8 +1416,10 @@ class MideaACDevice(MideaClimateDevice):
         return message
 
     @override
-    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:
+    def _set_attribute(self, attr: str, value: bool | float | str) -> bool:  # noqa: C901
         """Midea AC device set attribute."""
+        if self.is_toshiba:
+            return self._set_toshiba_attribute(attr, value)
         # if nat a sensor
         message: (
             MessageToggleDisplay
@@ -1392,6 +1558,14 @@ class MideaACDevice(MideaClimateDevice):
         zone: int | None = None,
     ) -> None:
         """Midea AC device set target temperature."""
+        if self.is_toshiba:
+            toshiba_message = self._make_toshiba_mode_set(hvac_mode)
+            toshiba_message.target_temperature = self._toshiba_setpoint(
+                target_temperature,
+            )
+            self.build_send(toshiba_message)
+            self._apply_toshiba_mode_set(toshiba_message)
+            return
         message: MessageSubProtocolSet | MessageGeneralSet = (
             self._make_message_uniq_set()
         )
@@ -1415,10 +1589,217 @@ class MideaACDevice(MideaClimateDevice):
 
     def _set_swing(self, swing_vertical: bool, swing_horizontal: bool) -> None:
         """Midea AC device set swing."""
+        if self.is_toshiba:
+            toshiba_message = self._make_toshiba_message_set()
+            toshiba_message.swing_vertical = swing_vertical
+            toshiba_message.swing_horizontal = swing_horizontal
+            self.build_send(toshiba_message)
+            return
         message = self.make_message_set()
         message.swing_vertical = swing_vertical
         message.swing_horizontal = swing_horizontal
         self.build_send(message)
+
+    def _make_toshiba_message_set(self) -> MessageToshibaSet:
+        """Return a Toshiba IoLife property set, muted unless prompt_tone is on."""
+        message = MessageToshibaSet(TOSHIBA_PROTOCOL_VERSION)
+        message.prompt_tone = bool(self._attributes[DeviceAttributes.prompt_tone])
+        return message
+
+    def _toshiba_setpoint(self, value: bool | float | str) -> float:
+        """Round a Toshiba IoLife setpoint to the advertised temperature step."""
+        return round(float(value) / self.temperature_step) * self.temperature_step
+
+    def _make_toshiba_mode_set(
+        self,
+        hvac_mode: MideaHVACMode | int | None,
+    ) -> MessageToshibaSet:
+        """Return a Toshiba IoLife set for an HVAC mode, None for no mode change.
+
+        Writing the mode on its own leaves a powered-off unit off, so selecting
+        an HVAC mode would appear to do nothing; send the power flag with it.
+        """
+        message = self._make_toshiba_message_set()
+        if hvac_mode == DeviceHVACMode.OFF:
+            message.power = False
+        elif hvac_mode is not None:
+            message.power = True
+            message.mode = int(hvac_mode)
+            if (
+                hvac_mode == DRY_MODE
+                and self._attributes[DeviceAttributes.mode] != DRY_MODE
+            ):
+                # Entering dry resumes whichever sub-mode was last used, so
+                # start from the recommended one rather than, say, clothes
+                # drying. Only on the way in, so a sub-mode chosen while in dry
+                # is left alone.
+                message.dehumidify = ToshibaDehumidifyMode.recommended
+        return message
+
+    def _apply_toshiba_mode_set(self, message: MessageToshibaSet) -> None:
+        """Reflect a sent mode change before the unit's next status confirms it.
+
+        A follow-up write, such as a fan speed refused in dry mode, then sees
+        the commanded mode rather than the last reported one.
+        """
+        if message.power is not None:
+            self._attributes[DeviceAttributes.power] = message.power
+        if message.mode is not None:
+            self._attributes[DeviceAttributes.mode] = message.mode
+        if message.dehumidify is not None:
+            self._attributes[DeviceAttributes.dehumidify] = message.dehumidify.name
+
+    def _set_toshiba_attribute(self, attr: str, value: bool | float | str) -> bool:
+        """Toshiba IoLife set attribute, returning whether it was applied."""
+        if attr in [DeviceAttributes.wind_ud_angle, DeviceAttributes.wind_lr_angle]:
+            return self._set_toshiba_wind_angle(attr, value)
+        if attr == DeviceAttributes.prompt_tone:
+            # Local-only flag: the protocol has no prompt-tone state to read
+            # back, so mirror it to consumers immediately.
+            self._attributes[DeviceAttributes.prompt_tone] = bool(value)
+            self.update_all({DeviceAttributes.prompt_tone.value: bool(value)})
+        elif attr == DeviceAttributes.mode:
+            message = self._make_toshiba_mode_set(int(value))
+            self.build_send(message)
+            self._apply_toshiba_mode_set(message)
+        elif (
+            attr == DeviceAttributes.fan_speed
+            and self._attributes[DeviceAttributes.mode] == DRY_MODE
+        ):
+            # The unit drives the fan itself in dry mode and does not take a fan
+            # speed there; the dehumidify mode is the setting to change instead.
+            _LOGGER.warning(
+                "[%s] set_attribute: fan speed cannot be set in dry mode",
+                self.device_id,
+            )
+            return False
+        elif (
+            attr == DeviceAttributes.dehumidify
+            and self._attributes[DeviceAttributes.mode] != DRY_MODE
+        ):
+            # The sub-mode belongs to dry mode, and what the unit does with one
+            # written in another mode is untested, so only accept it in dry.
+            _LOGGER.warning(
+                "[%s] set_attribute: dehumidify can only be set in dry mode",
+                self.device_id,
+            )
+            return False
+        elif attr in [DeviceAttributes.self_clean, DeviceAttributes.clean_manual]:
+            self._set_toshiba_clean(attr, bool(value))
+        elif attr == DeviceAttributes.target_temperature:
+            message = self._make_toshiba_message_set()
+            message.target_temperature = self._toshiba_setpoint(value)
+            self.build_send(message)
+            self._attributes[DeviceAttributes.target_temperature] = (
+                message.target_temperature
+            )
+        elif attr == DeviceAttributes.screen_display:
+            # A brightness is written as is, but the status only reports on/off.
+            message = self._make_toshiba_message_set()
+            message.screen_display = (
+                value if isinstance(value, bool) else int(float(value))
+            )
+            self.build_send(message)
+            self._attributes[DeviceAttributes.screen_display] = bool(
+                message.screen_display,
+            )
+        elif (
+            attribute_set := self._make_toshiba_attribute_set(attr, value)
+        ) is not None:
+            self.build_send(attribute_set)
+        else:
+            return False
+        return True
+
+    def _make_toshiba_attribute_set(
+        self,
+        attr: str,
+        value: bool | float | str,
+    ) -> MessageToshibaSet | None:
+        """Return the Toshiba IoLife set writing one attribute, None if none can."""
+        message: MessageToshibaSet | None = self._make_toshiba_message_set()
+        if attr in [
+            DeviceAttributes.power,
+            DeviceAttributes.fan_speed,
+            DeviceAttributes.swing_vertical,
+            DeviceAttributes.swing_horizontal,
+            DeviceAttributes.eco_mode,
+            DeviceAttributes.anion,
+            DeviceAttributes.dry,
+            DeviceAttributes.breezeless,
+        ]:
+            setattr(message, str(attr), value)
+        elif (
+            attr == DeviceAttributes.dehumidify
+            and value in ToshibaDehumidifyMode.__members__
+        ):
+            setattr(message, str(attr), ToshibaDehumidifyMode[str(value)])
+        elif (
+            attr == DeviceAttributes.breezeless_direction
+            and value in ToshibaBreezelessDirection.__members__
+        ):
+            setattr(message, str(attr), ToshibaBreezelessDirection[str(value)])
+        else:
+            # Read-only attributes are ignored rather than warned about, so a
+            # consumer that writes every attribute back does not spam the log.
+            if attr in self._settable_attributes or attr not in self._attributes:
+                _LOGGER.warning(
+                    "[%s] set_attribute: cannot set %s to %s",
+                    self.device_id,
+                    attr,
+                    value,
+                )
+            message = None
+        return message
+
+    def _set_toshiba_wind_angle(self, attr: str, value: bool | float | str) -> bool:
+        """Write the deflector property, which carries both axes at once."""
+        vertical = attr == DeviceAttributes.wind_ud_angle
+        angles = (
+            MideaACDevice._wind_ud_angles if vertical else MideaACDevice._wind_lr_angles
+        )
+        angle = _toshiba_wind_angle(angles, value)
+        other_attr = (
+            DeviceAttributes.wind_lr_angle
+            if vertical
+            else DeviceAttributes.wind_ud_angle
+        )
+        # The app's script marks a kept axis with 0xFF, but the firmware ignores
+        # the whole property when either axis is 0xFF (device-tested), so resend
+        # the other axis at its last reported position instead.
+        other = self._toshiba_wind_angles.get(other_attr)
+        if angle is None or other is None:
+            _LOGGER.warning(
+                "[%s] set_attribute: cannot set %s to %s (other axis unknown: %s)",
+                self.device_id,
+                attr,
+                value,
+                other is None,
+            )
+            return False
+        message = self._make_toshiba_message_set()
+        message.wind_ud_angle = angle if vertical else other
+        message.wind_lr_angle = other if vertical else angle
+        self.build_send(message)
+        # Remember the write so a second write before the next status resends
+        # this axis at its new position rather than its old one, and show the
+        # position by name, as a status would report it.
+        self._toshiba_wind_angles[DeviceAttributes(attr)] = angle
+        self._attributes[attr] = angles.get(angle)
+        return True
+
+    def _set_toshiba_clean(self, attr: str, value: bool) -> None:
+        """Write the clean property, which carries both clean flags at once."""
+        message = self._make_toshiba_message_set()
+        message.clean_manual = bool(self._attributes[DeviceAttributes.clean_manual])
+        message.self_clean = bool(self._attributes[DeviceAttributes.self_clean])
+        setattr(message, attr, value)
+        self.build_send(message)
+        # The unit has no readback for this property, and the status bit only
+        # reports a cycle in progress (cleaning). Mirror the write so the switch
+        # does not spring back to off.
+        self._attributes[attr] = value
+        self.update_all({str(attr): value})
 
 
 class MideaAppliance(MideaACDevice):
