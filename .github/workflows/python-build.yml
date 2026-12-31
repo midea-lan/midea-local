@@ -53,6 +53,7 @@ jobs:
     name: Python Build and Test
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.12", "3.13", "3.14", "3.15"]
         os: ["windows-latest", "ubuntu-latest", "macos-latest"]
@@ -69,6 +70,9 @@ jobs:
           enable-cache: true
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
+      - name: Verify lock consistency
+        run: uv lock --check
+        shell: bash
       - name: Install dependencies
         run: |
           uv sync --frozen --all-groups --python ${{ matrix.python-version }}
@@ -100,6 +104,20 @@ jobs:
         with:
           name: coverage-report
           path: coverage.xml
+
+  ci-success:
+    name: CI success
+    # commitlint and lint are skipped on releases
+    if: always() && github.event_name != 'release'
+    needs:
+      - commitlint
+      - lint
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
 
   deploy:
     name: Deploy Release to PyPI
