@@ -115,6 +115,7 @@ OVEN_FULL_FRAME_LENGTH = 61
 OVEN_GUARD_FRAME_LENGTH = 46
 OVEN_LOCK_FRESHNESS = 60
 OVEN_CONTROL_FRESHNESS = 30
+OVEN_RECONNECT_INTERVAL = 60
 
 
 class MideaB1Device(MideaDevice):
@@ -230,6 +231,7 @@ class MideaB1Device(MideaDevice):
         self._oven_full_status = False
         self._oven_light_status_received = False
         self._oven_confirmation_required = False
+        self._oven_reconnect_at = 0.0
 
     def build_query(self) -> list[MessageQuery | MessageQueryX01 | MessageQueryX31]:
         """Midea B1 device build query.
@@ -270,17 +272,20 @@ class MideaB1Device(MideaDevice):
         if not isinstance(cmd, MessageQueryOvenStatus):
             return await super()._refresh_query(cmd, check_protocol, real_cmds)
         name = type(cmd).__name__
-        if name in self._unsupported_protocol:
-            return int(cmd in real_cmds)
         writer = self._writer
+        if name in self._unsupported_protocol:
+            await self._recover_oven_status_query(writer, check_protocol)
+            return int(cmd in real_cmds)
         try:
             self.build_send(cmd)
             await self._wait_for_query_response(cmd)
         except (TimeoutError, ResponseException):
             self._disable_oven_status_query(name, writer)
+            await self._recover_oven_status_query(writer, check_protocol)
             return int(cmd in real_cmds)
         except (asyncio.CancelledError, Exception):
             self._disable_oven_status_query(name, writer)
+            await self._recover_oven_status_query(writer, check_protocol)
             raise
         return 0
 
@@ -290,6 +295,21 @@ class MideaB1Device(MideaDevice):
         if self._writer is writer:
             self._unsupported_protocol.append(name)
             self._require_oven_confirmation()
+
+    async def _recover_oven_status_query(
+        self, writer: asyncio.StreamWriter | None, check_protocol: bool
+    ) -> None:
+        """Recover through the supervisor without repeatedly failing its probe.
+
+        A failed connection probe may still provide X00 telemetry. Defer
+        recovery to a normal refresh and limit reconnects across connections.
+        """
+        if check_protocol or writer is None or self._writer is not writer:
+            return
+        now = monotonic()
+        if now >= self._oven_reconnect_at:
+            self._oven_reconnect_at = now + OVEN_RECONNECT_INTERVAL
+            await self.close_socket()
 
     def process_message(self, msg: bytes) -> dict[str, Any]:
         """Midea B1 device process message."""

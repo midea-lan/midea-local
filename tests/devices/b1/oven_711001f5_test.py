@@ -630,3 +630,145 @@ async def test_x00_telemetry_survives_ambiguous_x01() -> None:
     assert updates[DeviceAttributes.current_temperature] == 42
     device.process_message(frame(active=True))
     assert not device.can_stop_oven
+
+
+def mock_writer() -> MagicMock:
+    """Provide an offline stream writer with an awaitable close."""
+    writer = MagicMock()
+    writer.wait_closed = AsyncMock()
+    return writer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TimeoutError, ResponseException])
+@pytest.mark.parametrize("requested", [False, True])
+async def test_supervisor_recovers_ambiguous_x01(
+    error: type[Exception],
+    requested: bool,
+) -> None:
+    """Reconnect automatically and require a fresh solicited status."""
+    device = make_device()
+    first, second = mock_writer(), mock_writer()
+    connections = [
+        (asyncio.StreamReader(), first),
+        (asyncio.StreamReader(), second),
+    ]
+    recovered = asyncio.Event()
+    queries: list[asyncio.StreamWriter | None] = []
+
+    async def reply(cmd: MessageQuery) -> None:
+        if isinstance(cmd, MessageQueryOvenStatus):
+            queries.append(device._writer)
+            if queries == [first, first]:
+                raise error
+            if device._writer is second:
+                assert not device.can_stop_oven
+                device.process_message(frame(active=True))
+                assert not device.can_stop_oven
+            confirmed_status(device, frame(active=True))
+
+    async def refresh(_now: float) -> None:
+        if device._writer is first:
+            if requested:
+                device._refresh_task = asyncio.create_task(
+                    device._run_requested_refresh()
+                )
+            else:
+                await device.refresh_status()
+                assert not device.can_stop_oven
+        else:
+            assert device._writer is second
+            recovered.set()
+
+    with (
+        patch("asyncio.open_connection", side_effect=connections) as connect,
+        patch.object(device, "authenticate", new_callable=AsyncMock),
+        patch.object(device, "build_send"),
+        patch.object(device, "_wait_for_query_response", side_effect=reply),
+        patch.object(device, "_check_refresh", side_effect=refresh),
+    ):
+        await device.open()
+        try:
+            await asyncio.wait_for(recovered.wait(), timeout=2)
+            assert connect.await_count == 2
+            assert queries == [first, first, second]
+            first.close.assert_called_once()
+            assert device.can_stop_oven
+            assert device.can_pause_oven
+            assert device.can_adjust_oven_temperature
+            assert device.can_adjust_oven_duration
+        finally:
+            await device.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_probe_preserves_x00_until_reconnect_is_due() -> None:
+    """Rate-limit reconnects across sockets without retrying X01 on either."""
+    device = make_device()
+    device._appliance_query = False
+    first, second = mock_writer(), mock_writer()
+    device._writer = first
+
+    async def reply(cmd: MessageQuery) -> None:
+        if isinstance(cmd, MessageQueryOvenStatus):
+            raise TimeoutError
+
+    with (
+        patch.object(device, "build_send") as send,
+        patch.object(device, "_wait_for_query_response", side_effect=reply),
+        patch("midealocal.devices.b1.monotonic", return_value=100) as clock,
+    ):
+        await device.refresh_status(check_protocol=True)
+        first.close.assert_not_called()
+        assert "MessageQueryOvenStatus" in device._unsupported_protocol
+        await device.refresh_status()
+        first.close.assert_called_once()
+        assert not bool(device._writer)
+        assert "MessageQueryOvenStatus" not in device._unsupported_protocol
+
+        device._writer = second
+        device._appliance_query = False
+        await device.refresh_status(check_protocol=True)
+        for now in (115, 130, 145):
+            clock.return_value = now
+            await device.refresh_status()
+            second.close.assert_not_called()
+            assert "MessageQueryOvenStatus" in device._unsupported_protocol
+            updates = device.process_message(frame({0: 0, 19: 42}, length=20))
+            assert updates[DeviceAttributes.current_temperature] == 42
+            device.process_message(frame(active=True))
+            assert not device.can_stop_oven
+
+        clock.return_value = 160
+        await device.refresh_status()
+        second.close.assert_called_once()
+        assert not bool(device._writer)
+        assert (
+            sum(
+                isinstance(call.args[0], MessageQueryOvenStatus)
+                for call in send.call_args_list
+            )
+            == 2
+        )
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_query_does_not_close_replacement_socket() -> None:
+    """A waiter failing after its socket was replaced cannot close the new one."""
+    device = make_device()
+    first, second = mock_writer(), mock_writer()
+    device._writer = first
+    query = MessageQueryOvenStatus(0)
+
+    async def reply(_cmd: MessageQuery) -> None:
+        device._writer = second
+        raise TimeoutError
+
+    with (
+        patch.object(device, "build_send"),
+        patch.object(device, "_wait_for_query_response", side_effect=reply),
+    ):
+        assert await device._refresh_query(query, False, [query]) == 1
+        assert device._writer is second
+        second.close.assert_not_called()
+        assert "MessageQueryOvenStatus" not in device._unsupported_protocol
