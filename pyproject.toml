@@ -34,15 +34,15 @@ midealocal = "midealocal.cli:main"
 
 [dependency-groups]
 dev = [
-    "build",
-    "mypy",
-    "pytest",
-    "pytest-asyncio",
-    "pytest-cov",
-    "ruff",
-    "setuptools",
-    "types-aiofiles",
-    "types-defusedxml",
+    "build>=1.6.1",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+    "setuptools>=84.2.1",
+    "types-aiofiles>=25.1.0.20261220",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [tool.uv-version]
@@ -102,5 +102,5 @@ allow_untyped_defs = true
 disallow_untyped_decorators = false
 
 [build-system]
-requires = ["setuptools>=84.2.1", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel>=0.48.0"]
 build-backend = "setuptools.build_meta"
