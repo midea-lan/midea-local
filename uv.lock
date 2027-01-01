@@ -685,15 +685,15 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "build" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-    { name = "setuptools" },
-    { name = "types-aiofiles" },
-    { name = "types-defusedxml" },
+    { name = "build", specifier = ">=1.6.1" },
+    { name = "mypy", specifier = ">=2.5.0" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-asyncio", specifier = ">=1.5.0" },
+    { name = "pytest-cov", specifier = ">=7.1.0" },
+    { name = "ruff", specifier = ">=0.17.8" },
+    { name = "setuptools", specifier = ">=84.2.1" },
+    { name = "types-aiofiles", specifier = ">=25.1.0.20261220" },
+    { name = "types-defusedxml", specifier = ">=0.7.0.20260504" },
 ]
 
 [[package]]
