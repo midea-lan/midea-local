@@ -538,13 +538,18 @@ class C3UnitParaBody(MessageBody):
                 ),
                 # Same counter as the pushed 0x04 total_energy_consumption (the only
                 # energy attribute HA maps to a sensor). Mirror it for devices that
-                # never push 0x04.
-                FloatParser(
-                    "total_energy_consumption",
-                    67,
-                    length_in_bytes=4,
-                    first_upper=True,
-                    transform_func=lambda x: x / energy_divisor,
+                # never push 0x04. Only for unscaled formats: 0x04 applies no divisor.
+                *(
+                    [
+                        FloatParser(
+                            "total_energy_consumption",
+                            67,
+                            length_in_bytes=4,
+                            first_upper=True,
+                        ),
+                    ]
+                    if energy_divisor == 1
+                    else []
                 ),
                 FloatParser(
                     "total_thermal0",
