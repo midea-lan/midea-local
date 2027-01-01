@@ -2301,10 +2301,10 @@ class TestMessageACResponse:
         """The iECO switch is bit 0x10 of 0x7e payload byte 41 (issue #1180)."""
         for frame in self.IECO_NOTIFY_ON:
             response = MessageACResponse(bytearray.fromhex(frame))
-            assert response.ieco_switch is True
+            assert getattr(response, "ieco_switch", None) is True
         for frame in self.IECO_NOTIFY_OFF:
             response = MessageACResponse(bytearray.fromhex(frame))
-            assert response.ieco_switch is False
+            assert getattr(response, "ieco_switch", None) is False
 
     def test_message_b5_notify2_0x7e_short_payload_has_no_ieco(self) -> None:
         """A 0x7e payload too short to hold the iECO byte reports nothing."""
@@ -2320,8 +2320,9 @@ class TestMessageACResponse:
         body = bytearray([0xB5, 0x02, 0x12, 0x02, 0x01, 0x00])
         body += bytearray([0xE3, 0x00, 0x02, 0x08, 0x08, 0x00, 0x00])  # + CRC
         response = MessageACResponse(self.header + body)
-        assert response.capabilities["ieco"] is True
-        assert response.capabilities["eco"] is False
+        caps = getattr(response, "capabilities", {})
+        assert caps["ieco"] is True
+        assert caps["eco"] is False
 
     def test_message_b5_notify2_0x7e_temperature_parse_fallback(self) -> None:
         """Fallback to legacy byte-3 mapping when byte-1 decoding is out of range."""

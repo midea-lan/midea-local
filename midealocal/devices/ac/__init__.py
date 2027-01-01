@@ -1058,9 +1058,10 @@ class MideaACDevice(MideaClimateDevice):
         Only units whose B5 capabilities advertise iECO (tag 0x00e3) are
         affected; other devices keep the classic C0 ECO bit.
         """
-        has_reading = hasattr(message, "ieco_switch")
-        if has_reading:
-            self._ieco_switch = message.ieco_switch
+        reading = getattr(message, "ieco_switch", None)
+        has_reading = reading is not None
+        if reading is not None:
+            self._ieco_switch = reading
         if not self._capabilities.get("ieco") or self._ieco_switch is None:
             return {}
         if self._ieco_reported and not has_reading:
