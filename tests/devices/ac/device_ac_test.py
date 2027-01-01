@@ -85,6 +85,19 @@ _Q1F_FOLLOW_ME_REPLY = bytes.fromhex(
 )
 
 
+class TestACMessageIeco:
+    """Captured B5 0x7e notifications from issue #1180."""
+
+    ON = (
+        "aa43ac00000000000805b5017e00326a1b40667f7f003f0000000000000000000000000000"
+        "0020000000000000000066000000000000006810800000000000006401ee65"
+    )
+    OFF = (
+        "aa43ac00000000000805b5017e00326b1b40667f7f003f0000000000000000000000000000"
+        "0020000000000000000066000000000000006708000000000000006437ddc8"
+    )
+
+
 class TestMideaACDevice:
     """Test Midea AC Device."""
 
@@ -1391,6 +1404,41 @@ class TestMideaACDevice:
         assert DeviceAttributes.target_temperature.value not in status
         assert DeviceAttributes.indoor_temperature.value not in status
         assert not other._prefer_new_protocol_temperature
+
+    def test_process_message_ieco_state_from_b5_notification(self) -> None:
+        """ECO is read from the 0x7e notification on iECO units (issue #1180)."""
+        device = self._make_device("00000Q1B", 44204)
+        caps = device.process_message(
+            self._response(
+                bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08])
+                + bytearray([0x12, 0x02, 0x01, 0x00]),
+            ),
+        )
+        assert device._capabilities["ieco"] is True
+        assert caps["capabilities"]["ieco"] is True
+
+        status = device.process_message(
+            bytes.fromhex(TestACMessageIeco.ON),
+        )
+        assert status[DeviceAttributes.eco_mode.value] is True
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+
+        # The unchanged C0 status (ECO bit always clear) must not reset it.
+        c0 = bytes.fromhex(
+            "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
+            "000000000ae226",
+        )
+        device.process_message(c0)
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+
+        status = device.process_message(bytes.fromhex(TestACMessageIeco.OFF))
+        assert status[DeviceAttributes.eco_mode.value] is False
+
+    def test_process_message_0x7e_ieco_ignored_without_capability(self) -> None:
+        """Without the 0x00e3 capability the 0x7e byte does not change ECO."""
+        device = self._make_device("00000Q1B", 44204)
+        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        assert device.attributes[DeviceAttributes.eco_mode] is False
 
     def test_power_saving_control(self) -> None:
         """Test power saving control and preset exclusivity."""

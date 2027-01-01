@@ -435,6 +435,9 @@ class MideaACDevice(MideaClimateDevice):
         # Once 0x7e-derived temperatures are seen, ignore stale C0 temperature
         # fields to avoid brief UI flicker caused by query ordering.
         self._prefer_new_protocol_temperature: bool = False
+        # iECO units (B5 capability 0x00e3) report ECO only in the B5 0x7e
+        # notification; their C0 ECO bit stays clear and must not override it.
+        self._ieco_reported: bool = False
         self._settable_attributes.extend(
             [
                 DeviceAttributes.prompt_tone,
@@ -995,6 +998,9 @@ class MideaACDevice(MideaClimateDevice):
             has_fresh_air = True
             return value
 
+        def _skip_c0_eco_if_ieco(value: AttrValue) -> AttrValue | SkipAttribute:
+            return SKIP_ATTRIBUTE if self._ieco_reported else value
+
         def _skip_if_stale_temperature(value: AttrValue) -> AttrValue | SkipAttribute:
             return SKIP_ATTRIBUTE if is_stale_c0_temperature else value
 
@@ -1006,6 +1012,7 @@ class MideaACDevice(MideaClimateDevice):
                         STALE_C0_TEMPERATURE_ATTRIBUTES,
                         _skip_if_stale_temperature,
                     ),
+                    DeviceAttributes.eco_mode: _skip_c0_eco_if_ieco,
                     DeviceAttributes.fresh_air_power: _translate_fresh_air_power,
                     DeviceAttributes.wind_lr_angle: MideaACDevice._wind_lr_angles.get,
                     DeviceAttributes.wind_ud_angle: MideaACDevice._wind_ud_angles.get,
@@ -1040,7 +1047,20 @@ class MideaACDevice(MideaClimateDevice):
         new_status.update(self._refresh_self_clean_status(message))
         new_status.update(self._refresh_temperature_limits(message))
         new_status.update(self._update_capabilities(message))
+        new_status.update(self._refresh_ieco_status(message))
         return new_status
+
+    def _refresh_ieco_status(self, message: MessageACResponse) -> dict[str, Any]:
+        """Apply the ECO state of an iECO unit from its B5 0x7e notification.
+
+        Only units whose B5 capabilities advertise iECO (tag 0x00e3) are
+        affected; other devices keep the classic C0 ECO bit.
+        """
+        if not self._capabilities.get("ieco") or not hasattr(message, "ieco_switch"):
+            return {}
+        self._ieco_reported = True
+        self._attributes[DeviceAttributes.eco_mode] = message.ieco_switch
+        return {DeviceAttributes.eco_mode.value: message.ieco_switch}
 
     def _process_toshiba_message(self, message: MessageACResponse) -> dict[str, Any]:
         """Apply a Toshiba IoLife status frame."""

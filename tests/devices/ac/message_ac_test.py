@@ -2267,6 +2267,61 @@ class TestMessageACResponse:
         assert hasattr(response, "outdoor_temperature")
         assert response.outdoor_temperature is None
 
+    # Captured B5 notifications (issue #1180, model 00000Q1B subtype 44204).
+    IECO_NOTIFY_ON = (
+        (
+            "aa43ac00000000000805b5017e00326a1b40667f7f003f0000000000000000000000000000"
+            "0020000000000000000066000000000000006810800000000000006401ee65"
+        ),
+        (
+            "aa43ac00000000000805b5017e00326e1b40667f7f003f0000000000000000000000000000"
+            "00200000000000000000660000000000000067178000000000000064de9ece"
+        ),
+        (
+            "aa43ac00000000000805b5017e0032721b40667f7f003f0000000000000000000000000000"
+            "00200000000000000000660000000000000067168000000000000064db521a"
+        ),
+    )
+    IECO_NOTIFY_OFF = (
+        (
+            "aa43ac00000000000805b5017e00326b1b40667f7f003f0000000000000000000000000000"
+            "0020000000000000000066000000000000006708000000000000006437ddc8"
+        ),
+        (
+            "aa43ac00000000000805b5017e0032701b40667f7f003f0000000000000000000000000000"
+            "002000000000000000006600000000000000670700000000000000647f5306"
+        ),
+        (
+            "aa43ac00000000000805b5017e0032741b40667f7f003f0000000000000000000000000000"
+            "002000000000000000006600000000000000670700000000000000645ef77f"
+        ),
+    )
+
+    def test_message_b5_notify2_0x7e_ieco_state(self) -> None:
+        """The iECO switch is bit 0x10 of 0x7e payload byte 41 (issue #1180)."""
+        for frame in self.IECO_NOTIFY_ON:
+            response = MessageACResponse(bytearray.fromhex(frame))
+            assert response.ieco_switch is True
+        for frame in self.IECO_NOTIFY_OFF:
+            response = MessageACResponse(bytearray.fromhex(frame))
+            assert response.ieco_switch is False
+
+    def test_message_b5_notify2_0x7e_short_payload_has_no_ieco(self) -> None:
+        """A 0x7e payload too short to hold the iECO byte reports nothing."""
+        self.header[9] = 0x05
+        body = bytearray([0xB5, 0x01, 0x7E, 0x00, 0x02, 0xA0, 0x00])
+        response = MessageACResponse(self.header + body)
+        assert not hasattr(response, "ieco_switch")
+
+    def test_message_b5_capabilities_ieco(self) -> None:
+        """Capability tag 0x00e3 advertises iECO support (issue #1180)."""
+        self.header[9] = 0x03
+        body = bytearray([0xB5, 0x02, 0x12, 0x02, 0x01, 0x00])
+        body += bytearray([0xE3, 0x00, 0x02, 0x08, 0x08, 0x00, 0x00])  # + CRC
+        response = MessageACResponse(self.header + body)
+        assert response.capabilities["ieco"] is True
+        assert response.capabilities["eco"] is False
+
     def test_message_b5_notify2_0x7e_temperature_parse_fallback(self) -> None:
         """Fallback to legacy byte-3 mapping when byte-1 decoding is out of range."""
         self.header[9] = 0x05
