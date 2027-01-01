@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared rice cooker classes for Midea devices."""
 
 from typing import ClassVar

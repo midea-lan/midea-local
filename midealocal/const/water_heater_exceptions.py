@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Per-model water heater exceptions."""
 
 from typing import Literal, TypedDict

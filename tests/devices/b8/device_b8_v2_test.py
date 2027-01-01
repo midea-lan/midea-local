@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Test B8 second-generation ("v2") protocol support."""
 
 from unittest.mock import patch
