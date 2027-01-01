@@ -101,7 +101,7 @@ def test_energy_counters_unsupported_exception(device: MideaACDevice) -> None:
     assert DeviceAttributes.total_energy_consumption not in device.attributes
     assert DeviceAttributes.total_operating_consumption not in device.attributes
     assert DeviceAttributes.current_energy_consumption not in device.attributes
-    assert device.attributes[DeviceAttributes.realtime_power] == 0.0
+    assert DeviceAttributes.realtime_power not in device.attributes
 
 
 def _c3_unitpara_response(body: bytearray) -> bytes:
@@ -148,3 +148,55 @@ def test_c3_power_analysis_method_exception(
     assert response.total_electricity0 == expected_energy
     assert hasattr(response, "heat_elec_total_consum0")
     assert response.heat_elec_total_consum0 == expected_energy
+
+
+@pytest.mark.parametrize("device", ["00000Q18"], indirect=True)
+def test_realtime_power_unsupported_exception(device: MideaACDevice) -> None:
+    """Test realtime power is not exposed (00000Q18 sends 0 W while cooling)."""
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("0052090267000000000007c5000000")),
+    )
+
+    assert DeviceAttributes.realtime_power not in device.attributes
+
+
+@pytest.mark.parametrize(
+    ("energy_data", "expected_energy", "expected_power"),
+    [
+        pytest.param(
+            bytearray.fromhex("000013dd 00000000 00000000 0003c0"),
+            50.85,
+            96.0,
+            id="960",
+        ),
+        pytest.param(
+            bytearray.fromhex("000013de 00000000 00000000 00041a"),
+            50.86,
+            105.0,
+            id="1050",
+        ),
+    ],
+)
+def test_q1e_power_analysis_method_exception(
+    energy_data: bytearray,
+    expected_energy: float,
+    expected_power: float,
+) -> None:
+    """Test 00000Q1E subtype 44204 decodes C1 power data as binary (#1185)."""
+    device = MideaACDevice(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model="00000Q1E",
+        subtype=44204,
+    )
+    device.process_message(_c1_power_response(energy_data))
+
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == (
+        expected_energy
+    )
+    assert device.attributes[DeviceAttributes.realtime_power] == expected_power

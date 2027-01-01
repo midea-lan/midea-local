@@ -175,8 +175,8 @@ class MideaC3Device(MideaClimateDevice):
             },
         )
         self._exceptions = C3_EXCEPTIONS.get(
-            (str(self.model), self.subtype),
-            C3_EXCEPTIONS.get((str(self.model), None), {}),
+            (model := str(self.model), self.subtype),
+            C3_EXCEPTIONS.get((model, None), {}),
         )
         self._temperature_step: float = self._exceptions.get(
             "temperature_step",
