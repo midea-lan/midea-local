@@ -3,7 +3,7 @@
 import logging
 from typing import Any, ClassVar, Unpack, override
 
-from midealocal.const import MANUFACTURER_CODE_TOSHIBA, DeviceType
+from midealocal.const import DeviceType
 from midealocal.device import MideaDevice, MideaDeviceInitKwargs
 
 from .message import (
@@ -81,7 +81,7 @@ class MideaCADevice(MideaDevice):
 
     def build_query(self) -> list[MessageQuery | MessageQueryToshiba]:
         """Midea CA device build query."""
-        if self.manufacturer_code == MANUFACTURER_CODE_TOSHIBA:
+        if self.is_toshiba:
             return [MessageQueryToshiba(self._message_protocol_version)]
         return [MessageQuery(self._message_protocol_version)]
 
