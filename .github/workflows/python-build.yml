@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# Queue runs on main so a release never races a newer push
+concurrency:
+  group: ${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   commitlint:
     name: PR Commit Messages Check
