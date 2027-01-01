@@ -203,3 +203,68 @@ def test_q1e_power_analysis_method_exception(
         expected_energy
     )
     assert device.attributes[DeviceAttributes.realtime_power] == expected_power
+
+
+def test_q1f_44204_bcd_energy() -> None:
+    """Test 00000Q1F subtype 44204 units sending BCD energy decode as BCD."""
+    device = MideaACDevice(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model="00000Q1F",
+        subtype=44204,
+    )
+    # Captured B5 reply from 00000Q1F (subtype 44204) with b5_electricity = 1.
+    device.process_message(
+        bytes.fromhex(
+            "aa29ac00000000000303b5071202010113020101140201011502010116020101170201001a020101dedb",
+        ),
+    )
+    # Captured C1 0x44 BCD rollover: 99.91 kWh -> 100.05 kWh -> 117.94 kWh.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00009991 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 99.91
+    assert device.attributes[DeviceAttributes.realtime_power] == 0.0
+
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00010005 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 100.05
+
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00011794 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 117.94
+
+
+def test_q1f_44204_binary_autodetect_and_latch() -> None:
+    """Test 00000Q1F subtype 44204 switches to binary on non-BCD nibbles and latches."""
+    device = MideaACDevice(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model="00000Q1F",
+        subtype=44204,
+    )
+    # Non-BCD hex nibble (0xC) in total_energy_consumption triggers binary mode.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("0000012c 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.0
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
+
+    # Subsequent all-decimal-nibble frame stays latched in binary mode.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00000130 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.04
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0

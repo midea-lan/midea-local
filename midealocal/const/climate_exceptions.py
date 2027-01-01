@@ -13,6 +13,7 @@ class ClimateExceptions(TypedDict, total=False):
     min_temperature: float
     max_temperature: float
     power_analysis_method: int
+    power_analysis_auto: bool
     energy_counters_unsupported: bool
     realtime_power_unsupported: bool
 
@@ -25,7 +26,7 @@ AC_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {
     },
     ("00000Q1B", None): {"power_analysis_method": 12},
     ("00000Q1E", 44204): {"power_analysis_method": 12},
-    ("00000Q1F", 44204): {"power_analysis_method": 12},
+    ("00000Q1F", 44204): {"power_analysis_auto": True},
 }
 
 C3_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {

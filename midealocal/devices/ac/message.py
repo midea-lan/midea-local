@@ -314,6 +314,7 @@ class PowerFormats(IntEnum):
     BCD_ENERGY_BINARY_POWER = 101
 
 
+MAX_BCD_NIBBLE = 9
 # Power formats whose energy counters are BCD (B5 energy_bcd is true).
 BCD_ENERGY_FORMATS = frozenset(
     {PowerFormats.BCD, PowerFormats.BCD_ENERGY_BINARY_POWER},
@@ -2187,6 +2188,7 @@ class XC144MessageBody(MessageBody):
 
     def __init__(self, body: bytearray, analysis_method: int = 3) -> None:
         """Initialize AC C1 Subprotocol 44 message body."""
+        self.has_non_bcd_power_data = self.has_non_bcd_fields(body)
 
         def parse_consumption(data: bytearray) -> float:
             return self.parse_consumption(analysis_method, data)
@@ -2226,6 +2228,29 @@ class XC144MessageBody(MessageBody):
                     length_in_bytes=3,
                 ),
             ],
+        )
+
+    @staticmethod
+    def is_valid_bcd(databytes: bytearray | bytes) -> bool:
+        """Return True if every nibble in databytes is a valid BCD digit (0-9)."""
+        return all(
+            (byte >> 4) <= MAX_BCD_NIBBLE and (byte & 0x0F) <= MAX_BCD_NIBBLE
+            for byte in databytes
+        )
+
+    @classmethod
+    def has_non_bcd_fields(cls, body: bytearray) -> bool:
+        """Return True if energy/power fields contain hex nibbles A-F.
+
+        Inspects total_energy_consumption (bytes 0-3), current_energy_consumption
+        (bytes 8-11), and realtime_power (bytes 12-14). Skips bytes 4-7
+        (total_operating_consumption), which can hold unrelated data on older
+        firmware.
+        """
+        return not (
+            cls.is_valid_bcd(body[0:4])
+            and cls.is_valid_bcd(body[8:12])
+            and cls.is_valid_bcd(body[12:15])
         )
 
     power_analysis_methods: Mapping[int, Callable[[int, int], int]] = MappingProxyType(
