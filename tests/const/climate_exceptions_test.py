@@ -101,7 +101,7 @@ def test_energy_counters_unsupported_exception(device: MideaACDevice) -> None:
     assert DeviceAttributes.total_energy_consumption not in device.attributes
     assert DeviceAttributes.total_operating_consumption not in device.attributes
     assert DeviceAttributes.current_energy_consumption not in device.attributes
-    assert device.attributes[DeviceAttributes.realtime_power] == 0.0
+    assert DeviceAttributes.realtime_power not in device.attributes
 
 
 def _c3_unitpara_response(body: bytearray) -> bytes:
