@@ -62,17 +62,16 @@ class CloudRegion(StrEnum):
     US = "us"
 
 
-_SMARTHOME_REGIONS: dict[CloudRegion, str] = {
-    CloudRegion.EU: "-eu",
-    CloudRegion.JP: "-jp",
-    CloudRegion.RU: "-ru",
-    CloudRegion.US: "-us",
-}
-
-_MIDEA_AIR_REGIONS: dict[CloudRegion, str] = {
-    CloudRegion.EU: "-eu",
-    CloudRegion.US: "-us",
-}
+_SMARTHOME_REGIONS = (
+    CloudRegion.EU,
+    CloudRegion.JP,
+    CloudRegion.RU,
+    CloudRegion.US,
+)
+_MIDEA_AIR_REGIONS = (
+    CloudRegion.EU,
+    CloudRegion.US,
+)
 
 SUPPORTED_CLOUDS: dict[str, Any] = {
     "美的美居": {
@@ -182,19 +181,14 @@ def _normalize_region(region: str | None) -> CloudRegion:
 def _resolve_cloud_api_url(
     cloud_name: str,
     region: str | None = None,
-) -> tuple[CloudRegion, str, bool]:
-    """Resolve the API URL for a given cloud name and optional region."""
+) -> tuple[str, bool]:
+    """Return the API URL for a cloud and whether a region was applied."""
     resolved_region = _normalize_region(region)
     cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
     api_url_template = cast("str", cloud_data["api_url"])
-    regions: dict[CloudRegion, str] | None = cloud_data.get("regions")
 
-    if regions is not None and resolved_region in regions:
-        return (
-            resolved_region,
-            api_url_template.format(region=regions[resolved_region]),
-            resolved_region != CloudRegion.AUTO,
-        )
+    if resolved_region in cloud_data.get("regions", ()):
+        return api_url_template.format(region=f"-{resolved_region}"), True
 
     if resolved_region != CloudRegion.AUTO:
         _LOGGER.warning(
@@ -203,7 +197,7 @@ def _resolve_cloud_api_url(
             resolved_region,
             cloud_name,
         )
-    return (resolved_region, api_url_template.format(region=""), False)
+    return api_url_template.format(region=""), False
 
 
 def get_cloud_regions(cloud_name: str | None = None) -> list[CloudRegion]:
@@ -213,8 +207,7 @@ def get_cloud_regions(cloud_name: str | None = None) -> list[CloudRegion]:
     if cloud_name not in SUPPORTED_CLOUDS:
         raise ElementMissing(f"Unsupported Cloud specified: {cloud_name}")
     cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
-    regions: dict[CloudRegion, str] | None = cloud_data.get("regions")
-    return [CloudRegion.AUTO, *(regions or ())]
+    return [CloudRegion.AUTO, *cloud_data.get("regions", ())]
 
 
 def get_preset_account_cloud() -> dict[str, str]:
@@ -666,7 +659,7 @@ class MeijuCloud(MideaCloud):
     ) -> None:
         """Initialize Meiju Cloud."""
         cloud_data = SUPPORTED_CLOUDS[cloud_name]
-        _, api_url, _ = _resolve_cloud_api_url(cloud_name, region)
+        api_url, _ = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MeijuCloudSecurity(
@@ -959,7 +952,7 @@ class SmartHomeCloud(MideaCloud):
     ) -> None:
         """Initialize MSmart Cloud."""
         cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
-        _, api_url, explicit_region = _resolve_cloud_api_url(cloud_name, region)
+        api_url, self._explicit_region = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MSmartCloudSecurity(
@@ -973,7 +966,6 @@ class SmartHomeCloud(MideaCloud):
             password=password,
             api_url=api_url,
         )
-        self._explicit_region = explicit_region
         self._auth_base = base64.b64encode(
             f"{self._app_key}:{cloud_data['iot_key']}".encode(
                 "ascii",
@@ -1186,7 +1178,7 @@ class MideaAirCloud(MideaCloud):
     ) -> None:
         """Initialize Midea Air Cloud."""
         cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
-        _, api_url, _ = _resolve_cloud_api_url(cloud_name, region)
+        api_url, _ = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MideaAirSecurity(login_key=cloud_data["app_key"]),
