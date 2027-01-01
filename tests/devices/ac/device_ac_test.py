@@ -1499,6 +1499,33 @@ class TestMideaACDevice:
             device.set_attribute(DeviceAttributes.target_temperature.value, 24)
             assert mock_build_send.call_args[0][0].eco_mode is False
 
+    def test_ieco_on_sends_classic_eco_bit_from_last_c0_reading(self) -> None:
+        """With iECO on, general writes send the last C0 ECO bit (set)."""
+        device = self._ieco_device_with_reading(TestACMessageIeco.ON)
+        device._c0_eco_mode = True
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+        assert device.make_message_set().eco_mode is True
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_attribute(DeviceAttributes.target_temperature.value, 24)
+            assert mock_build_send.call_args[0][0].eco_mode is True
+
+    def test_ieco_subprotocol_message_eco_follows_c0_bit(self) -> None:
+        """Sub-protocol writes on iECO follow the C0 bit, not the 0x7e switch."""
+        device = self._ieco_device_with_reading(TestACMessageIeco.OFF)
+        device._used_subprotocol = True
+        device._c0_eco_mode = True
+        assert device._make_subprotocol_message_set().eco_mode is True
+        device._c0_eco_mode = False
+        assert device._make_subprotocol_message_set().eco_mode is False
+
+    def test_non_ieco_eco_write_is_cached(self) -> None:
+        """Without iECO, an ECO write is cached as the eco_mode attribute."""
+        device = self._make_device("00000Q1B", 44204)
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_attribute(DeviceAttributes.eco_mode.value, True)
+            assert mock_build_send.call_args[0][0].eco_mode is True
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+
     def test_power_saving_control(self) -> None:
         """Test power saving control and preset exclusivity."""
         with patch.object(self.device, "build_send") as mock_build_send:
