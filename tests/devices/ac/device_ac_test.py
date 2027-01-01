@@ -1462,6 +1462,43 @@ class TestMideaACDevice:
         )
         assert device.attributes[DeviceAttributes.eco_mode] is True
 
+    _IECO_CAPS = bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08]) + bytearray(
+        [0x12, 0x02, 0x01, 0x00]
+    )
+    _C0_ECO_CLEAR = (
+        "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
+        "000000000ae226"
+    )
+
+    def _ieco_device_with_reading(self, reading: str) -> MideaACDevice:
+        device = self._make_device("00000Q1B", 44204)
+        device.process_message(self._response(self._IECO_CAPS))
+        device.process_message(bytes.fromhex(reading))
+        return device
+
+    def test_ieco_eco_write_is_not_cached_until_0x7e_reading(self) -> None:
+        """An ECO write ignored by an iECO unit must not stay reported."""
+        device = self._ieco_device_with_reading(TestACMessageIeco.OFF)
+        assert device.attributes[DeviceAttributes.eco_mode] is False
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_attribute(DeviceAttributes.eco_mode.value, True)
+            assert mock_build_send.call_args[0][0].eco_mode is True
+        assert device.attributes[DeviceAttributes.eco_mode] is False
+        device.process_message(bytes.fromhex(self._C0_ECO_CLEAR))
+        assert device.attributes[DeviceAttributes.eco_mode] is False
+        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+
+    def test_ieco_on_does_not_set_classic_eco_bit_in_other_commands(self) -> None:
+        """With iECO on, unrelated commands keep the last C0 ECO bit (clear)."""
+        device = self._ieco_device_with_reading(TestACMessageIeco.ON)
+        device.process_message(bytes.fromhex(self._C0_ECO_CLEAR))
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+        assert device.make_message_set().eco_mode is False
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_attribute(DeviceAttributes.target_temperature.value, 24)
+            assert mock_build_send.call_args[0][0].eco_mode is False
+
     def test_power_saving_control(self) -> None:
         """Test power saving control and preset exclusivity."""
         with patch.object(self.device, "build_send") as mock_build_send:
