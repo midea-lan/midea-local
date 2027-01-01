@@ -314,6 +314,15 @@ class PowerFormats(IntEnum):
     BCD_ENERGY_BINARY_POWER = 101
 
 
+# C1 group 0x44 energy/power field slices and BCD nibble constants.
+XC144_TOTAL_ENERGY_START = 0
+XC144_TOTAL_ENERGY_END = 4
+XC144_CURRENT_ENERGY_START = 8
+XC144_CURRENT_ENERGY_END = 12
+XC144_REALTIME_POWER_START = 12
+XC144_REALTIME_POWER_END = 15
+BCD_HIGH_NIBBLE_SHIFT = 4
+BCD_LOW_NIBBLE_MASK = 0x0F
 MAX_BCD_NIBBLE = 9
 # Power formats whose energy counters are BCD (B5 energy_bcd is true).
 BCD_ENERGY_FORMATS = frozenset(
@@ -2234,7 +2243,8 @@ class XC144MessageBody(MessageBody):
     def is_valid_bcd(databytes: bytearray | bytes) -> bool:
         """Return True if every nibble in databytes is a valid BCD digit (0-9)."""
         return all(
-            (byte >> 4) <= MAX_BCD_NIBBLE and (byte & 0x0F) <= MAX_BCD_NIBBLE
+            (byte >> BCD_HIGH_NIBBLE_SHIFT) <= MAX_BCD_NIBBLE
+            and (byte & BCD_LOW_NIBBLE_MASK) <= MAX_BCD_NIBBLE
             for byte in databytes
         )
 
@@ -2248,9 +2258,13 @@ class XC144MessageBody(MessageBody):
         firmware.
         """
         return not (
-            cls.is_valid_bcd(body[0:4])
-            and cls.is_valid_bcd(body[8:12])
-            and cls.is_valid_bcd(body[12:15])
+            cls.is_valid_bcd(body[XC144_TOTAL_ENERGY_START:XC144_TOTAL_ENERGY_END])
+            and cls.is_valid_bcd(
+                body[XC144_CURRENT_ENERGY_START:XC144_CURRENT_ENERGY_END]
+            )
+            and cls.is_valid_bcd(
+                body[XC144_REALTIME_POWER_START:XC144_REALTIME_POWER_END]
+            )
         )
 
     power_analysis_methods: Mapping[int, Callable[[int, int], int]] = MappingProxyType(
