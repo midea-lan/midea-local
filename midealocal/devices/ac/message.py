@@ -151,6 +151,7 @@ B5_ANION_ON_VALUE = 1
 B5_TURBO_HEAT_VALUES = frozenset({1, 3})
 B5_DISPLAY_VALUES = frozenset({1, 2, 100})
 B5_ELECTRICITY_UNSUPPORTED_VALUE = 0  # 0 = unsupported; nonzero = rate level count
+B5_ENERGY_BASIC_VALUE = 1
 B5_ENERGY_STATS_VALUES = frozenset({2, 3, 4, 5})
 B5_ENERGY_SETTING_VALUES = frozenset({3, 5})
 B5_ENERGY_BCD_VALUES = frozenset({2, 3})
@@ -1774,6 +1775,8 @@ class XB5MessageBody(NewProtocolMessageBody):
             auto = (self.b5_temperature2 / 2, self.b5_temperature3 / 2)
             heat = (self.b5_temperature4 / 2, self.b5_temperature5 / 2)
             self.temperature_limits = {1: auto, 2: cool, 3: cool, 4: heat, 5: cool}
+        if NewProtocolTags.b5_electricity in params:
+            self.b5_electricity = params[NewProtocolTags.b5_electricity][0]
         if NewProtocolTags.b5_screen_display in params:
             self.b5_screen_display = params[NewProtocolTags.b5_screen_display][0]
         if NewProtocolTags.b5_sound in params:

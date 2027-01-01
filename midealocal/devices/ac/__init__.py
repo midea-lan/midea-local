@@ -33,6 +33,7 @@ from midealocal.device import (
 from midealocal.message import ListTypes
 
 from .message import (
+    B5_ENERGY_BASIC_VALUE,
     BCD_ENERGY_FORMATS,
     FOLLOW_ME_MAX_TEMPERATURE,
     FOLLOW_ME_MIN_TEMPERATURE,
@@ -426,6 +427,7 @@ class MideaACDevice(MideaClimateDevice):
         self._power_analysis_auto: bool = self._exceptions.get(
             "power_analysis_auto", False
         )
+        self._b5_electricity: int | None = None
         self._detected_binary_power: bool = False
         if self._exceptions.get("energy_counters_unsupported", False):
             for attr in ENERGY_COUNTER_ATTRIBUTES:
@@ -881,17 +883,22 @@ class MideaACDevice(MideaClimateDevice):
         One model code can cover units with different formats, so when the
         unit reports energy statistics, its B5 ``energy_bcd`` flag wins over a
         model exception that reads the energy counters the other way. Without
-        that flag, the model exception (or BCD) applies. Models configured with
-        ``power_analysis_auto`` default to BCD and switch to binary once any
-        C1 0x44 energy/power field contains non-BCD nibbles (0xA-0xF).
+        that flag, the model exception (or BCD) applies. For models with
+        ``power_analysis_auto``, B5 ``b5_electricity == 1`` (basic electricity
+        without energy stats) decodes as BCD unless a C1 0x44 energy/power
+        field contains non-BCD nibbles (0xA-0xF), which latches binary mode.
         """
         if self._capabilities.get("energy_stats"):
             energy_bcd = self._capabilities.get("energy_bcd", False)
             if energy_bcd == (self._power_analysis_method in BCD_ENERGY_FORMATS):
                 return self._power_analysis_method
             return PowerFormats.BCD if energy_bcd else PowerFormats.BINARY1
-        if self._power_analysis_auto and self._detected_binary_power:
-            return PowerFormats.BINARY1
+        if (
+            self._power_analysis_auto
+            and self._b5_electricity == B5_ENERGY_BASIC_VALUE
+            and not self._detected_binary_power
+        ):
+            return PowerFormats.BCD
         return self._power_analysis_method
 
     def build_query(self) -> list[ACQuery]:
@@ -932,25 +939,33 @@ class MideaACDevice(MideaClimateDevice):
         ]
         return queries
 
-    def process_message(self, msg: bytes) -> dict[str, Any]:
-        """Midea AC device process message."""
+    def _decode_message(self, msg: bytes) -> MessageACResponse:
+        """Decode an AC response, handling B5 electricity and binary auto-detection."""
         message = MessageACResponse(
             bytearray(msg),
             self._active_power_analysis_method(),
             self._uses_new_protocol_temperature,
         )
+        if hasattr(message, "b5_electricity"):
+            self._b5_electricity = message.b5_electricity
         if (
             self._power_analysis_auto
+            and self._b5_electricity == B5_ENERGY_BASIC_VALUE
             and not self._detected_binary_power
             and not self._capabilities.get("energy_stats")
             and getattr(message, "has_non_bcd_power_data", False)
         ):
             self._detected_binary_power = True
-            message = MessageACResponse(
+            return MessageACResponse(
                 bytearray(msg),
                 self._active_power_analysis_method(),
                 self._uses_new_protocol_temperature,
             )
+        return message
+
+    def process_message(self, msg: bytes) -> dict[str, Any]:
+        """Midea AC device process message."""
+        message = self._decode_message(msg)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
         if self.is_toshiba:
             return self._process_toshiba_message(message)

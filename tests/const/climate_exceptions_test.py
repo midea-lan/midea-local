@@ -242,8 +242,8 @@ def test_q1f_44204_bcd_energy() -> None:
     assert device.attributes[DeviceAttributes.total_energy_consumption] == 117.94
 
 
-def test_q1f_44204_binary_autodetect_and_latch() -> None:
-    """Test 00000Q1F subtype 44204 switches to binary on non-BCD nibbles and latches."""
+def test_q1f_44204_binary_decimal_only_first_frame() -> None:
+    """Test 00000Q1F subtype 44204 decodes decimal-only binary frames on first reply."""
     device = MideaACDevice(
         name="Test Device",
         device_id=1,
@@ -254,6 +254,33 @@ def test_q1f_44204_binary_autodetect_and_latch() -> None:
         device_protocol=ProtocolVersion.V3,
         model="00000Q1F",
         subtype=44204,
+    )
+    # Without b5_electricity == 1, the binary exception applies immediately even
+    # when the first frame contains only decimal nibbles (0-9).
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00000130 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.04
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
+
+
+def test_q1f_44204_binary_autodetect_and_latch() -> None:
+    """Test 00000Q1F subtype 44204 with b5_electricity=1 latches binary on A-F."""
+    device = MideaACDevice(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model="00000Q1F",
+        subtype=44204,
+    )
+    device.process_message(
+        bytes.fromhex(
+            "aa29ac00000000000303b5071202010113020101140201011502010116020101170201001a020101dedb",
+        ),
     )
     # Non-BCD hex nibble (0xC) in total_energy_consumption triggers binary mode.
     device.process_message(

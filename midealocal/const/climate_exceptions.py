@@ -26,7 +26,10 @@ AC_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {
     },
     ("00000Q1B", None): {"power_analysis_method": 12},
     ("00000Q1E", 44204): {"power_analysis_method": 12},
-    ("00000Q1F", 44204): {"power_analysis_auto": True},
+    ("00000Q1F", 44204): {
+        "power_analysis_method": 12,
+        "power_analysis_auto": True,
+    },
 }
 
 C3_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {
