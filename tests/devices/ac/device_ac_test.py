@@ -1440,6 +1440,28 @@ class TestMideaACDevice:
         device.process_message(bytes.fromhex(TestACMessageIeco.ON))
         assert device.attributes[DeviceAttributes.eco_mode] is False
 
+    def test_process_message_ieco_reading_before_capability_is_applied(self) -> None:
+        """An ON 0x7e reading seen before capability 0x00e3 is kept and applied."""
+        device = self._make_device("00000Q1B", 44204)
+        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        assert device.attributes[DeviceAttributes.eco_mode] is False
+        status = device.process_message(
+            self._response(
+                bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08])
+                + bytearray([0x12, 0x02, 0x01, 0x00]),
+            ),
+        )
+        assert status[DeviceAttributes.eco_mode.value] is True
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+        # The C0 ECO bit (always clear on these units) must not override it.
+        device.process_message(
+            bytes.fromhex(
+                "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
+                "000000000ae226",
+            ),
+        )
+        assert device.attributes[DeviceAttributes.eco_mode] is True
+
     def test_power_saving_control(self) -> None:
         """Test power saving control and preset exclusivity."""
         with patch.object(self.device, "build_send") as mock_build_send:

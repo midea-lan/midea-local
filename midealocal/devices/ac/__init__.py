@@ -438,6 +438,8 @@ class MideaACDevice(MideaClimateDevice):
         # iECO units (B5 capability 0x00e3) report ECO only in the B5 0x7e
         # notification; their C0 ECO bit stays clear and must not override it.
         self._ieco_reported: bool = False
+        # Latest 0x7e iECO switch seen, kept in case it precedes the capability.
+        self._ieco_switch: bool | None = None
         self._settable_attributes.extend(
             [
                 DeviceAttributes.prompt_tone,
@@ -1056,11 +1058,16 @@ class MideaACDevice(MideaClimateDevice):
         Only units whose B5 capabilities advertise iECO (tag 0x00e3) are
         affected; other devices keep the classic C0 ECO bit.
         """
-        if not self._capabilities.get("ieco") or not hasattr(message, "ieco_switch"):
+        has_reading = hasattr(message, "ieco_switch")
+        if has_reading:
+            self._ieco_switch = message.ieco_switch
+        if not self._capabilities.get("ieco") or self._ieco_switch is None:
+            return {}
+        if self._ieco_reported and not has_reading:
             return {}
         self._ieco_reported = True
-        self._attributes[DeviceAttributes.eco_mode] = message.ieco_switch
-        return {DeviceAttributes.eco_mode.value: message.ieco_switch}
+        self._attributes[DeviceAttributes.eco_mode] = self._ieco_switch
+        return {DeviceAttributes.eco_mode.value: self._ieco_switch}
 
     def _process_toshiba_message(self, message: MessageACResponse) -> dict[str, Any]:
         """Apply a Toshiba IoLife status frame."""
