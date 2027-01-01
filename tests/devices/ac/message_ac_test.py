@@ -2310,6 +2310,7 @@ class TestMessageACResponse:
         """A 0x7e payload too short to hold the iECO byte reports nothing."""
         self.header[9] = 0x05
         body = bytearray([0xB5, 0x01, 0x7E, 0x00, 0x02, 0xA0, 0x00])
+        body += bytearray([0x00])  # + CRC
         response = MessageACResponse(self.header + body)
         assert not hasattr(response, "ieco_switch")
 
