@@ -80,6 +80,10 @@
       "rangeStrategy": "bump"
     },
     {
+      "matchManagers": ["npm"],
+      "rangeStrategy": "bump"
+    },
+    {
       "description": "New Python releases (3.x -> 3.y is a minor update for Renovate) are adopted deliberately, in step with Home Assistant",
       "matchDepNames": ["python"],
       "matchUpdateTypes": ["major", "minor"],

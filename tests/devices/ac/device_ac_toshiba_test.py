@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Test the AC device on Toshiba IoLife units."""
 
 from unittest.mock import MagicMock, patch

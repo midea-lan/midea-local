@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Per-model climate exceptions."""
 
 from typing import TypedDict
@@ -21,6 +24,7 @@ AC_EXCEPTIONS: dict[tuple[str, int | None], ClimateExceptions] = {
         "realtime_power_unsupported": True,
     },
     ("00000Q1B", None): {"power_analysis_method": 12},
+    ("00000Q1E", 44204): {"power_analysis_method": 12},
     ("00000Q1F", 44204): {"power_analysis_method": 12},
 }
 C3_EXCEPTIONS: dict[str, ClimateExceptions] = {}
