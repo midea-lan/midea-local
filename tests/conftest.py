@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared test fixtures and helpers for the midea-local test suite."""
 
 import asyncio

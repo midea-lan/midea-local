@@ -7,7 +7,6 @@ lint.preview = false
 lint.ignore = [
     "COM812",   # Trailing comma missing (conflicts with formatter)
     "C416",     # Unnecessary `dict` comprehension (rewrite using `dict()`)
-    "CPY001",   # Missing copyright notice at top of file
     "D203",     # 1 blank line required before class docstring (conflicts with `no-blank-line-before-class` (D211))
     "D213",     # Multi-line docstring summary should start at the second line (conflicts with multi-line-summary-first-line` (D212))
     "EM101",    # Exception must not use a string literal, assign to variable first
@@ -35,6 +34,9 @@ lint.ignore = [
 ]
 
 [lint.per-file-ignores]
+"setup.py" = [
+    "CPY001",   # Missing copyright notice
+]
 "midealocal/security.py" = [
     "S324",     # Probable use of insecure hash functions in `hashlib`: `md5`
 ]
@@ -54,3 +56,7 @@ known-first-party = ["midealocal", "tests"]
 
 [lint.pylint]
 max-statements = 100
+
+[lint.flake8-copyright]
+notice-rgx = '''(?i)# Copyright \d{4} George Zhao and contributors
+# SPDX-License-Identifier: MIT'''
