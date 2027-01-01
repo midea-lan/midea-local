@@ -13,7 +13,7 @@ repos:
       - id: check-yaml
       - id: detect-private-key
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.17 # renovate: customPinnedDependency=uv,datasource=pypi
+    rev: 0.14.0 # renovate: customPinnedDependency=uv,datasource=pypi
     hooks:
       - id: uv-lock
         args: ["--check"]
@@ -25,14 +25,14 @@ repos:
         files: '\.lua$'
         types: [file]
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args:
           - --fix
       - id: ruff-format
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.20.1
+    rev: v4.21.3
     hooks:
       - id: commitizen
         stages: [commit-msg]
@@ -69,9 +69,9 @@ repos:
           - colorlog==6.12.0
           - defusedxml==0.7.1
           - ifaddr==0.2.0
-          - platformdirs==4.15.1
-          - pycryptodome==4.5.0
+          - platformdirs==4.16.0
+          - pycryptodome==4.8.0
           - pytest==9.2.0
-          - types-aiofiles==25.1.0.20261107
-          - types-defusedxml==0.7.0.20260504
+          - types-aiofiles==25.1.0.20261220
+          - types-defusedxml==0.7.0.20261226
           - typing-extensions==4.16.0

@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Per-model humidifier exceptions."""
 
 from typing import TypedDict
@@ -11,5 +14,5 @@ class HumidifierExceptions(TypedDict, total=False):
     tank_level: bool
 
 
-# 00000Q1C always reports 0 in the tank level byte, even with water in the tank.
+# 00000Q1C tank byte is a full flag (0 or 100), not a level: keep only tank_full.
 A1_EXCEPTIONS: dict[str, HumidifierExceptions] = {"00000Q1C": {"tank_level": False}}

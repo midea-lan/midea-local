@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared climate classes for Midea devices."""
 
 from abc import ABC, abstractmethod
