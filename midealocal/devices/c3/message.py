@@ -468,14 +468,22 @@ class C3UnitParaBody(MessageBody):
             [
                 IntParser("comp_run_freq", 1),
                 IntParser("unit_mode_run", 2),
+                # Fan speed is byte 3 scaled by 10; byte 4 is the machine version.
                 IntParser(
                     "fan_speed",
-                    4,
+                    3,
                     transform_func=lambda x: x * FAN_SPEED_FACTOR,
                 ),
                 IntParser("fg_capacity_need", 6),
                 IntParser("temp_t3", 7),
                 IntParser("temp_t4", 8),
+                # T4 is the outdoor ambient temperature (signed byte). The 0x04 message
+                # carries it too, but that one is only pushed on compressor start/stop.
+                FloatParser(
+                    "outdoor_temperature",
+                    8,
+                    transform_func=lambda x: x - 256 if x > TEMP_NEG_VALUE else x,
+                ),
                 IntParser("temp_tp", 9),
                 IntParser("temp_tw_in", 10),
                 IntParser("temp_tw_out", 11),
@@ -483,7 +491,7 @@ class C3UnitParaBody(MessageBody):
                 IntParser("hydbox_subtype", 13),
                 IntParser("fg_usb_info_connect", 14),
                 # self.usb_index_max  body[15]
-                # self.odu_comp_current  body[17]
+                IntParser("odu_comp_current", 17),
                 WordParser("odu_voltage", 18),
                 WordParser("exv_current", 20),
                 IntParser("odu_model", 22),
@@ -523,6 +531,16 @@ class C3UnitParaBody(MessageBody):
                 IntParser("pwm_pump_out", 65),
                 FloatParser(
                     "total_electricity0",
+                    67,
+                    length_in_bytes=4,
+                    first_upper=True,
+                    transform_func=lambda x: x / energy_divisor,
+                ),
+                # Same counter as the pushed 0x04 total_energy_consumption (the only
+                # energy attribute HA maps to a sensor). Mirror it for devices that
+                # never push 0x04.
+                FloatParser(
+                    "total_energy_consumption",
                     67,
                     length_in_bytes=4,
                     first_upper=True,
