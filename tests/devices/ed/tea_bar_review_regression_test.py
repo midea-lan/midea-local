@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Regression tests for subtype-395 review findings."""
 
 from unittest.mock import patch
