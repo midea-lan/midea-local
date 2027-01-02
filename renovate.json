@@ -4,6 +4,7 @@
   "prHourlyLimit": 0,
   "prConcurrentLimit": 0,
   "branchConcurrentLimit": 0,
+  "rebaseWhen": "conflicted",
   "rangeStrategy": "update-lockfile",
   "labels": ["renovate", "core-patch-release"],
   "customManagers": [
