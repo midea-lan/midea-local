@@ -435,6 +435,15 @@ class MideaACDevice(MideaClimateDevice):
         # Once 0x7e-derived temperatures are seen, ignore stale C0 temperature
         # fields to avoid brief UI flicker caused by query ordering.
         self._prefer_new_protocol_temperature: bool = False
+        # iECO units (B5 capability 0x00e3) report ECO only in the B5 0x7e
+        # notification; their C0 ECO bit stays clear and must not override it.
+        self._ieco_reported: bool = False
+        # Latest 0x7e iECO switch seen, kept in case it precedes the capability.
+        self._ieco_switch: bool | None = None
+        # An ECO preset command sent but not yet confirmed by a 0x7e reading.
+        self._ieco_eco_pending: bool = False
+        # Last classic C0 ECO bit, still sent in commands on iECO units.
+        self._c0_eco_mode: bool = False
         self._settable_attributes.extend(
             [
                 DeviceAttributes.prompt_tone,
@@ -995,6 +1004,11 @@ class MideaACDevice(MideaClimateDevice):
             has_fresh_air = True
             return value
 
+        def _skip_classic_eco_if_ieco(value: AttrValue) -> AttrValue | SkipAttribute:
+            # Classic ECO bit carried by C0 and A0 (notify2) frames.
+            self._c0_eco_mode = bool(value)
+            return SKIP_ATTRIBUTE if self._ieco_reported else value
+
         def _skip_if_stale_temperature(value: AttrValue) -> AttrValue | SkipAttribute:
             return SKIP_ATTRIBUTE if is_stale_c0_temperature else value
 
@@ -1006,6 +1020,7 @@ class MideaACDevice(MideaClimateDevice):
                         STALE_C0_TEMPERATURE_ATTRIBUTES,
                         _skip_if_stale_temperature,
                     ),
+                    DeviceAttributes.eco_mode: _skip_classic_eco_if_ieco,
                     DeviceAttributes.fresh_air_power: _translate_fresh_air_power,
                     DeviceAttributes.wind_lr_angle: MideaACDevice._wind_lr_angles.get,
                     DeviceAttributes.wind_ud_angle: MideaACDevice._wind_ud_angles.get,
@@ -1040,7 +1055,28 @@ class MideaACDevice(MideaClimateDevice):
         new_status.update(self._refresh_self_clean_status(message))
         new_status.update(self._refresh_temperature_limits(message))
         new_status.update(self._update_capabilities(message))
+        new_status.update(self._refresh_ieco_status(message))
         return new_status
+
+    def _refresh_ieco_status(self, message: MessageACResponse) -> dict[str, Any]:
+        """Apply the ECO state of an iECO unit from its B5 0x7e notification.
+
+        Only units whose B5 capabilities advertise iECO (tag 0x00e3) are
+        affected; other devices keep the classic C0 ECO bit.
+        """
+        # B1 0x00E3 is not polled at startup (deferred to the write-path
+        # follow-up), so eco_mode stays False until a 0x7e notification.
+        reading = getattr(message, "ieco_switch", None)
+        has_reading = reading is not None
+        if has_reading:
+            self._ieco_switch = reading
+        if not self._capabilities.get("ieco") or self._ieco_switch is None:
+            return {}
+        if self._ieco_reported and not has_reading:
+            return {}
+        self._ieco_reported = True
+        self._attributes[DeviceAttributes.eco_mode] = self._ieco_switch
+        return {DeviceAttributes.eco_mode.value: self._ieco_switch}
 
     def _process_toshiba_message(self, message: MessageACResponse) -> dict[str, Any]:
         """Apply a Toshiba IoLife status frame."""
@@ -1180,6 +1216,16 @@ class MideaACDevice(MideaClimateDevice):
             DeviceAttributes.max_temperature.value: maximum,
         }
 
+    def _classic_eco_bit(self) -> bool:
+        """Return the ECO bit to send in general commands.
+
+        On iECO units eco_mode holds the 0x7e switch, not the C0 ECO bit, so
+        unrelated commands keep the last C0 bit instead of the iECO state.
+        """
+        if self._ieco_reported:
+            return self._c0_eco_mode
+        return bool(self._attributes.get(DeviceAttributes.eco_mode, False))
+
     def make_message_set(self) -> MessageGeneralSet:
         """Midea AC device make message set."""
         message = MessageGeneralSet(self._message_protocol_version)
@@ -1208,7 +1254,7 @@ class MideaACDevice(MideaClimateDevice):
         message.smart_eye = self._attributes.get(DeviceAttributes.smart_eye, False)
         message.dry = self._attributes.get(DeviceAttributes.dry, False)
         message.aux_heating = self._attributes.get(DeviceAttributes.aux_heating, False)
-        message.eco_mode = self._attributes.get(DeviceAttributes.eco_mode, False)
+        message.eco_mode = self._classic_eco_bit()
         message.temp_fahrenheit = self._attributes.get(
             DeviceAttributes.temp_fahrenheit,
             False,
@@ -1324,7 +1370,7 @@ class MideaACDevice(MideaClimateDevice):
         message.fan_speed = self._attributes[DeviceAttributes.fan_speed]
         message.boost_mode = self._attributes[DeviceAttributes.boost_mode]
         message.dry = self._attributes[DeviceAttributes.dry]
-        message.eco_mode = self._attributes[DeviceAttributes.eco_mode]
+        message.eco_mode = self._classic_eco_bit()
         message.sleep_mode = self._attributes[DeviceAttributes.sleep_mode]
         message.sn8_flag = self._bb_sn8_flag
         message.timer = self._bb_timer
@@ -1550,8 +1596,30 @@ class MideaACDevice(MideaClimateDevice):
                 self.update_all(
                     {DeviceAttributes.self_clean.value: optimistic_self_clean},
                 )
-            return True
+            # An iECO unit reports ECO only through its 0x7e notification, so
+            # the requested value is not cached.
+            return not (attr == DeviceAttributes.eco_mode and self._ieco_reported)
         return False
+
+    @override
+    def set_preset_mode(self, preset_mode: str) -> None:
+        """Set a preset, keeping the 0x7e-confirmed ECO state on iECO units."""
+        if not self._ieco_reported:
+            super().set_preset_mode(preset_mode)
+            # The first 0x7e reading may arrive before "none" cancels ECO.
+            self._ieco_eco_pending = preset_mode == MideaPreset.ECO
+            return
+        # The base class caches the preset flags optimistically, but an iECO
+        # unit only confirms ECO through its 0x7e notification.
+        confirmed = self._attributes[DeviceAttributes.eco_mode]
+        if preset_mode == MideaPreset.NONE and self._ieco_eco_pending:
+            # Let "none" cancel the ECO command that was just sent.
+            self._attributes[DeviceAttributes.eco_mode] = True
+        try:
+            super().set_preset_mode(preset_mode)
+        finally:
+            self._attributes[DeviceAttributes.eco_mode] = confirmed
+        self._ieco_eco_pending = preset_mode == MideaPreset.ECO
 
     @override
     def set_target_temperature(

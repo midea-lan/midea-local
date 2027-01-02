@@ -132,6 +132,10 @@ NEW_PROTOCOL_MAX_VALID_TEMPERATURE = 40
 NEW_PROTOCOL_LEGACY_SETPOINT_BYTE = 3
 NEW_PROTOCOL_INDOOR_TEMPERATURE_BYTE = 40
 NEW_PROTOCOL_INDOOR_TEMPERATURE_DECIMAL_BYTE = 41
+# iECO switch (ECO button of the app on some models) is reported in bit 4 of the
+# same byte of the B5 0x7e notification, see midea-local issue #1180.
+NEW_PROTOCOL_IECO_SWITCH_BYTE = 41
+NEW_PROTOCOL_IECO_SWITCH_MASK = 0x10
 
 # B5 capability value semantics (reverse-engineered; see _parse_capabilities).
 # The raw byte of each capability is not a 0/1 flag; each has its own value set.
@@ -332,6 +336,7 @@ class NewProtocolTags(IntEnum):
     b5_filter_check = 0x0221
     b5_filter_remind = 0x0217
     b5_humidity = 0x021F
+    b5_ieco = 0x00E3
     b5_mode = 0x0214
     b5_ptc = 0x0219
     b5_screen_display = 0x0224
@@ -1671,6 +1676,18 @@ class XBXMessageBody(NewProtocolMessageBody):
             )
         ):
             self.has_new_protocol_temperature = True
+        if (
+            bt == ListTypes.B5
+            and NEW_PROTOCOL_TEMPERATURE_TAG in params
+            and len(params[NEW_PROTOCOL_TEMPERATURE_TAG])
+            > NEW_PROTOCOL_IECO_SWITCH_BYTE
+        ):
+            # Reported only through this notification; the device applies it
+            # when the B5 capabilities advertise iECO (tag 0x00e3).
+            self.ieco_switch = bool(
+                params[NEW_PROTOCOL_TEMPERATURE_TAG][NEW_PROTOCOL_IECO_SWITCH_BYTE]
+                & NEW_PROTOCOL_IECO_SWITCH_MASK,
+            )
 
     def _parse_new_protocol_temperatures(self, data: bytearray) -> bool:
         """Decode setpoint and indoor temperature for model 22013279.
@@ -1825,6 +1842,8 @@ class XB5MessageBody(NewProtocolMessageBody):
             caps["energy_stats"] = value in B5_ENERGY_STATS_VALUES
             caps["energy_setting"] = value in B5_ENERGY_SETTING_VALUES
             caps["energy_bcd"] = value in B5_ENERGY_BCD_VALUES
+        if NewProtocolTags.b5_ieco in params:
+            caps["ieco"] = any(params[NewProtocolTags.b5_ieco])
         if NewProtocolTags.rate_select in params:
             value = params[NewProtocolTags.rate_select][0]
             caps["rate_select"] = value > 0
