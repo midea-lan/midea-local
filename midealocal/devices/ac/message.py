@@ -151,6 +151,7 @@ B5_ANION_ON_VALUE = 1
 B5_TURBO_HEAT_VALUES = frozenset({1, 3})
 B5_DISPLAY_VALUES = frozenset({1, 2, 100})
 B5_ELECTRICITY_UNSUPPORTED_VALUE = 0  # 0 = unsupported; nonzero = rate level count
+# 1 = basic electricity without energy stats; observed on BCD 00000Q1F/44204 units.
 B5_ENERGY_BASIC_VALUE = 1
 B5_ENERGY_STATS_VALUES = frozenset({2, 3, 4, 5})
 B5_ENERGY_SETTING_VALUES = frozenset({3, 5})
@@ -315,13 +316,15 @@ class PowerFormats(IntEnum):
     BCD_ENERGY_BINARY_POWER = 101
 
 
-# C1 group 0x44 energy/power field slices and BCD nibble constants.
+# C1 group 0x44 energy counter field slices and BCD nibble constants.
 XC144_TOTAL_ENERGY_START = 0
 XC144_TOTAL_ENERGY_END = 4
 XC144_CURRENT_ENERGY_START = 8
 XC144_CURRENT_ENERGY_END = 12
-XC144_REALTIME_POWER_START = 12
-XC144_REALTIME_POWER_END = 15
+XC144_ENERGY_FIELDS = (
+    (XC144_TOTAL_ENERGY_START, XC144_TOTAL_ENERGY_END),
+    (XC144_CURRENT_ENERGY_START, XC144_CURRENT_ENERGY_END),
+)
 BCD_HIGH_NIBBLE_SHIFT = 4
 BCD_LOW_NIBBLE_MASK = 0x0F
 MAX_BCD_NIBBLE = 9
@@ -1775,8 +1778,6 @@ class XB5MessageBody(NewProtocolMessageBody):
             auto = (self.b5_temperature2 / 2, self.b5_temperature3 / 2)
             heat = (self.b5_temperature4 / 2, self.b5_temperature5 / 2)
             self.temperature_limits = {1: auto, 2: cool, 3: cool, 4: heat, 5: cool}
-        if NewProtocolTags.b5_electricity in params:
-            self.b5_electricity = params[NewProtocolTags.b5_electricity][0]
         if NewProtocolTags.b5_screen_display in params:
             self.b5_screen_display = params[NewProtocolTags.b5_screen_display][0]
         if NewProtocolTags.b5_sound in params:
@@ -1835,6 +1836,7 @@ class XB5MessageBody(NewProtocolMessageBody):
             caps["display_control"] = value in B5_DISPLAY_VALUES
         if NewProtocolTags.b5_electricity in params:
             value = params[NewProtocolTags.b5_electricity][0]
+            caps["energy_basic"] = value == B5_ENERGY_BASIC_VALUE
             caps["energy_stats"] = value in B5_ENERGY_STATS_VALUES
             caps["energy_setting"] = value in B5_ENERGY_SETTING_VALUES
             caps["energy_bcd"] = value in B5_ENERGY_BCD_VALUES
@@ -2200,7 +2202,7 @@ class XC144MessageBody(MessageBody):
 
     def __init__(self, body: bytearray, analysis_method: int = 3) -> None:
         """Initialize AC C1 Subprotocol 44 message body."""
-        self.has_non_bcd_power_data = self.has_non_bcd_fields(body)
+        self.has_non_bcd_energy_data = self.has_non_bcd_energy_fields(body)
 
         def parse_consumption(data: bytearray) -> float:
             return self.parse_consumption(analysis_method, data)
@@ -2252,22 +2254,19 @@ class XC144MessageBody(MessageBody):
         )
 
     @classmethod
-    def has_non_bcd_fields(cls, body: bytearray) -> bool:
-        """Return True if energy/power fields contain hex nibbles A-F.
+    def has_non_bcd_energy_fields(cls, body: bytearray) -> bool:
+        """Return True if complete energy counter fields contain hex nibbles A-F.
 
-        Inspects total_energy_consumption (bytes 0-3), current_energy_consumption
-        (bytes 8-11), and realtime_power (bytes 12-14). Skips bytes 4-7
-        (total_operating_consumption), which can hold unrelated data on older
-        firmware.
+        Inspects total_energy_consumption (bytes 0-3) and
+        current_energy_consumption (bytes 8-11) when present in full. Skips
+        bytes 4-7 (total_operating_consumption, which can hold unrelated data
+        on older firmware) and bytes 12-14 (realtime_power, so hybrid
+        BCD-energy / binary-power firmware or 0xFFFFFF sentinels cannot falsely
+        latch binary energy decoding).
         """
-        return not (
-            cls.is_valid_bcd(body[XC144_TOTAL_ENERGY_START:XC144_TOTAL_ENERGY_END])
-            and cls.is_valid_bcd(
-                body[XC144_CURRENT_ENERGY_START:XC144_CURRENT_ENERGY_END]
-            )
-            and cls.is_valid_bcd(
-                body[XC144_REALTIME_POWER_START:XC144_REALTIME_POWER_END]
-            )
+        return any(
+            len(body) >= end and not cls.is_valid_bcd(body[start:end])
+            for start, end in XC144_ENERGY_FIELDS
         )
 
     power_analysis_methods: Mapping[int, Callable[[int, int], int]] = MappingProxyType(
