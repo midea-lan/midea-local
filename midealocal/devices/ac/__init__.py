@@ -440,6 +440,8 @@ class MideaACDevice(MideaClimateDevice):
         self._ieco_reported: bool = False
         # Latest 0x7e iECO switch seen, kept in case it precedes the capability.
         self._ieco_switch: bool | None = None
+        # An ECO preset command sent but not yet confirmed by a 0x7e reading.
+        self._ieco_eco_pending: bool = False
         # Last classic C0 ECO bit, still sent in commands on iECO units.
         self._c0_eco_mode: bool = False
         self._settable_attributes.extend(
@@ -1608,10 +1610,14 @@ class MideaACDevice(MideaClimateDevice):
         # The base class caches the preset flags optimistically, but an iECO
         # unit only confirms ECO through its 0x7e notification.
         confirmed = self._attributes[DeviceAttributes.eco_mode]
+        if preset_mode == MideaPreset.NONE and self._ieco_eco_pending:
+            # Let "none" cancel the ECO command that was just sent.
+            self._attributes[DeviceAttributes.eco_mode] = True
         try:
             super().set_preset_mode(preset_mode)
         finally:
             self._attributes[DeviceAttributes.eco_mode] = confirmed
+        self._ieco_eco_pending = preset_mode == MideaPreset.ECO
 
     @override
     def set_target_temperature(

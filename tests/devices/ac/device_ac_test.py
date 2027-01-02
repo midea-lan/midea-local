@@ -1515,6 +1515,16 @@ class TestMideaACDevice:
             device.set_preset_mode(preset)
         assert device.attributes[DeviceAttributes.eco_mode] is confirmed
 
+    def test_ieco_set_preset_eco_then_none_sends_both_commands(self) -> None:
+        """An immediate eco-then-none still sends ECO on then off on iECO."""
+        device = self._ieco_device_with_reading(_IECO_NOTIFY_OFF)
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_preset_mode("eco")
+            device.set_preset_mode("none")
+        sent = [call.args[0].eco_mode for call in mock_build_send.call_args_list]
+        assert sent == [True, False]
+        assert device.attributes[DeviceAttributes.eco_mode] is False
+
     @pytest.mark.parametrize(
         ("preset", "expected"), [("eco", True), ("none", False), ("boost", False)]
     )
