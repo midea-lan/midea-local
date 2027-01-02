@@ -56,7 +56,6 @@ jobs:
   ha-core-dependencies:
     name: Home Assistant Core dependencies
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,8 +65,6 @@ jobs:
   build:
     name: Python Build and Test
     needs: [ha-core-dependencies]
-    # Push and release runs skip the dependency check
-    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.ha-core-dependencies.result) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
