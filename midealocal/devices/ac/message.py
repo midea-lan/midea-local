@@ -2270,6 +2270,7 @@ class XC145MessageBody(MessageBody):
     def __init__(self, body: bytearray) -> None:
         """Initialize AC C1 Subprotocol 45 message body."""
         self.indoor_humidity: int | None = 0
+        self.compensated_target_temperature: float | None = None
         super().__init__(
             body,
             [
@@ -2277,19 +2278,17 @@ class XC145MessageBody(MessageBody):
                     DeviceAttributes.indoor_humidity,
                     byte=0,
                 ),
-                FunctionParser(
+                FloatParser(
                     DeviceAttributes.compensated_target_temperature,
                     byte=1,
-                    parse_function=lambda data: (
-                        (data[0] - TEMP_INDOOR_OFFSET) / TEMP_DIVISOR
-                        if data[0] != 0
-                        else None
-                    ),
-                    default_value=None,
+                    transform_func=lambda x: (x - TEMP_INDOOR_OFFSET) / TEMP_DIVISOR,
                 ),
             ],
         )
         self.indoor_humidity = parse_indoor_humidity(self.indoor_humidity)
+        # Q1E reports a zero raw Tsc until first activation after power restoration.
+        if not self.read_byte(body, 1):
+            self.compensated_target_temperature = None
 
 
 class XC147MessageBody(MessageBody):

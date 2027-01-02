@@ -1459,7 +1459,14 @@ class TestMessageACResponse:
 
     @pytest.mark.parametrize(
         ("raw", "expected"),
-        [(0x4F, 24.5), (0x3F, 16.5), (0x48, 21.0), (0x4C, 23.0), (0, None)],
+        [
+            (0x4F, 24.5),
+            (0x3F, 16.5),
+            (0x48, 21.0),
+            (0x4C, 23.0),
+            (0x1E, 0.0),
+            (0, None),
+        ],
     )
     def test_message_query_c1_0x45_compensated_target_temperature(
         self,
@@ -1474,6 +1481,7 @@ class TestMessageACResponse:
         body[4] = 43
         body[5] = raw
         response = MessageACResponse(self.header + body)
+        assert hasattr(response, "compensated_target_temperature")
         assert response.compensated_target_temperature == expected
 
     def test_message_query_c1_0x45_short_temperature_body(self) -> None:
@@ -1481,6 +1489,7 @@ class TestMessageACResponse:
         self.header[9] = 0x03
         body = bytearray([0xC1, 0, 0, 0x45, 43])
         response = MessageACResponse(self.header + body)
+        assert hasattr(response, "compensated_target_temperature")
         assert response.compensated_target_temperature is None
 
     def test_message_query_c1_unknown_method(self) -> None:
