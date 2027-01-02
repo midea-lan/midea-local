@@ -6,9 +6,11 @@ on:
   # Trigger the workflow on push to main
   push:
     branches: ["main"]
-  # Trigger the workflow on pull requests to main
+  # Trigger the workflow on pull requests to main; label changes re-run the
+  # Core dependency check, which the tests wait for
   pull_request:
     branches: ["main"]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   # Trigger the workflow on published releases
   release:
     types: [published]
@@ -49,8 +51,20 @@ jobs:
           python-version: "3.15"
       - uses: j178/prek-action@v3.1.3
 
+  # Checks the library dependencies against Home Assistant Core, chosen by the
+  # core-beta-release or core-patch-release PR label
+  ha-core-dependencies:
+    name: Home Assistant Core dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: chemelli74/ha-core-dependency-check/label@8abd464126285328c4691c8ba990b986a47f0938 # v1.3.2
+
   build:
     name: Python Build and Test
+    needs: [ha-core-dependencies]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
