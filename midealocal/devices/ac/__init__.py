@@ -423,6 +423,10 @@ class MideaACDevice(MideaClimateDevice):
         self._power_analysis_method: int = self._exceptions.get(
             "power_analysis_method", 1
         )
+        self._power_analysis_auto: bool = self._exceptions.get(
+            "power_analysis_auto", False
+        )
+        self._detected_binary_power: bool = False
         if self._exceptions.get("energy_counters_unsupported", False):
             for attr in ENERGY_COUNTER_ATTRIBUTES:
                 self._attributes.pop(attr, None)
@@ -871,20 +875,40 @@ class MideaACDevice(MideaClimateDevice):
         """Midea AC device rate_select options."""
         return list(self._active_rate_selects().values())
 
+    def _uses_auto_bcd(self) -> bool:
+        """Return True when auto-mode should decode C1 0x44 as BCD."""
+        return (
+            self._power_analysis_auto
+            and self._capabilities.get("energy_basic", False)
+            and not self._detected_binary_power
+        )
+
     def _active_power_analysis_method(self) -> int:
         """Midea AC device C1 power/energy format.
 
         One model code can cover units with different formats, so when the
         unit reports energy statistics, its B5 ``energy_bcd`` flag wins over a
         model exception that reads the energy counters the other way. Without
-        that flag, the model exception (or BCD) applies.
+        that flag, the model exception (or BCD) applies. For models with
+        ``power_analysis_auto``, B5 ``energy_basic`` (``0x0216 == 1``) decodes
+        as BCD unless a C1 0x44 energy counter contains non-BCD nibbles
+        (0xA-0xF), which latches binary decoding (``BINARY1`` if the configured
+        method is BCD, otherwise the configured binary method).
         """
-        if not self._capabilities.get("energy_stats"):
-            return self._power_analysis_method
-        energy_bcd = self._capabilities.get("energy_bcd", False)
-        if energy_bcd == (self._power_analysis_method in BCD_ENERGY_FORMATS):
-            return self._power_analysis_method
-        return PowerFormats.BCD if energy_bcd else PowerFormats.BINARY1
+        if self._capabilities.get("energy_stats"):
+            energy_bcd = self._capabilities.get("energy_bcd", False)
+            if energy_bcd == (self._power_analysis_method in BCD_ENERGY_FORMATS):
+                return self._power_analysis_method
+            return PowerFormats.BCD if energy_bcd else PowerFormats.BINARY1
+        if self._uses_auto_bcd():
+            return PowerFormats.BCD
+        if self._power_analysis_auto and self._detected_binary_power:
+            return (
+                PowerFormats.BINARY1
+                if self._power_analysis_method in BCD_ENERGY_FORMATS
+                else self._power_analysis_method
+            )
+        return self._power_analysis_method
 
     def build_query(self) -> list[ACQuery]:
         """Midea AC device build query."""
@@ -924,13 +948,25 @@ class MideaACDevice(MideaClimateDevice):
         ]
         return queries
 
-    def process_message(self, msg: bytes) -> dict[str, Any]:
-        """Midea AC device process message."""
+    def _decode_message(self, msg: bytes) -> MessageACResponse:
+        """Decode an AC response, handling C1 binary auto-detection."""
         message = MessageACResponse(
             bytearray(msg),
             self._active_power_analysis_method(),
             self._uses_new_protocol_temperature,
         )
+        if self._uses_auto_bcd() and getattr(message, "has_non_bcd_energy_data", False):
+            self._detected_binary_power = True
+            return MessageACResponse(
+                bytearray(msg),
+                self._active_power_analysis_method(),
+                self._uses_new_protocol_temperature,
+            )
+        return message
+
+    def process_message(self, msg: bytes) -> dict[str, Any]:
+        """Midea AC device process message."""
+        message = self._decode_message(msg)
         _LOGGER.debug("[%s] Received: %s", self.device_id, message)
         if self.is_toshiba:
             return self._process_toshiba_message(message)

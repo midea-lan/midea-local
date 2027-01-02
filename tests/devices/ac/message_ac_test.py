@@ -37,6 +37,7 @@ from midealocal.devices.ac.message import (
     MessageToggleDisplay,
     NewProtocolTags,
     PowerFormats,
+    XC144MessageBody,
     parse_indoor_humidity,
 )
 from midealocal.message import ListTypes, MessageBase, MessageChecksum, MessageType
@@ -1207,21 +1208,24 @@ class TestMessageACResponse:
     @pytest.mark.parametrize(
         (
             "raw_value",
+            "expected_energy_basic",
             "expected_energy_stats",
             "expected_energy_setting",
             "expected_energy_bcd",
         ),
         [
-            (1, False, False, False),
-            (2, True, False, True),
-            (3, True, True, True),
-            (4, True, False, False),
-            (5, True, True, False),
+            (0, False, False, False, False),
+            (1, True, False, False, False),
+            (2, False, True, False, True),
+            (3, False, True, True, True),
+            (4, False, True, False, False),
+            (5, False, True, True, False),
         ],
     )
     def test_message_query_b5_electricity_gates_rate_select(
         self,
         raw_value: int,
+        expected_energy_basic: bool,
         expected_energy_stats: bool,
         expected_energy_setting: bool,
         expected_energy_bcd: bool,
@@ -1237,6 +1241,7 @@ class TestMessageACResponse:
         assert hasattr(response, "capabilities")
 
         assert response.capabilities == {
+            "energy_basic": expected_energy_basic,
             "energy_stats": expected_energy_stats,
             "energy_setting": expected_energy_setting,
             "energy_bcd": expected_energy_bcd,
@@ -1599,6 +1604,72 @@ class TestMessageACResponse:
             assert response.current_energy_consumption == current_kwh
             assert hasattr(response, "realtime_power")
             assert response.realtime_power == watts
+
+    @pytest.mark.parametrize(
+        ("data", "expected"),
+        [
+            (bytearray.fromhex("00011794"), True),
+            (bytearray.fromhex("99999999"), True),
+            (bytearray.fromhex("0000012c"), False),
+            (bytearray.fromhex("0000a000"), False),
+            (bytearray(), True),
+        ],
+    )
+    def test_xc144_is_valid_bcd(self, data: bytearray, expected: bool) -> None:
+        """Test XC144MessageBody.is_valid_bcd validates both nibbles of each byte."""
+        assert XC144MessageBody.is_valid_bcd(data) is expected
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            pytest.param("00011794 00000000 00000000 000000", False, id="all_bcd"),
+            pytest.param(
+                "0000012c 00000000 00000000 000000",
+                True,
+                id="total_energy_non_bcd",
+            ),
+            pytest.param(
+                "00000000 00000000 000000ab 000000",
+                True,
+                id="current_energy_non_bcd",
+            ),
+            pytest.param(
+                "00011794 ffffabcd 00000000 000000",
+                False,
+                id="operating_consumption_ignored",
+            ),
+            pytest.param(
+                "00000058 00000000 00000016 0016b7",
+                False,
+                id="realtime_power_hybrid_ignored",
+            ),
+            pytest.param(
+                "00011794 00000000 00000000 ffffff",
+                False,
+                id="realtime_power_sentinel_ignored",
+            ),
+            pytest.param(
+                "0000ab",
+                False,
+                id="truncated_total_energy_ignored",
+            ),
+            pytest.param(
+                "00011794 00000000 0000ab",
+                False,
+                id="truncated_current_energy_ignored",
+            ),
+        ],
+    )
+    def test_xc144_has_non_bcd_energy_fields(
+        self,
+        payload: str,
+        expected: bool,
+    ) -> None:
+        """Test XC144MessageBody inspects only complete energy counter fields."""
+        assert (
+            XC144MessageBody.has_non_bcd_energy_fields(bytearray.fromhex(payload))
+            is expected
+        )
 
     def test_message_query_c1_method3(self) -> None:
         """Test Message parse query C1 method3."""

@@ -3,9 +3,12 @@
 
 """Test per-model climate exceptions."""
 
+from unittest.mock import patch
+
 import pytest
 
 from midealocal.const import ProtocolVersion
+from midealocal.const.climate_exceptions import AC_EXCEPTIONS
 from midealocal.devices.ac import DeviceAttributes, MideaACDevice
 from midealocal.devices.c3 import DeviceAttributes as C3DeviceAttributes
 from midealocal.devices.c3 import MideaC3Device
@@ -14,6 +17,12 @@ from midealocal.message import MessageBase, MessageChecksum
 
 # C1 power data captured from a 00000Q11 split unit (#997).
 _Q11_ENERGY_DATA = bytearray.fromhex("00001e56 00000000 00000000 000050 0001da")
+
+# B5 capability reply captured from a BCD 00000Q1F (subtype 44204) unit
+# reporting b5_electricity (0x0216) = 1.
+_Q1F_44204_B5_REPLY = bytes.fromhex(
+    "aa29ac00000000000303b5071202010113020101140201011502010116020101170201001a020101dedb",
+)
 
 _C3_171H120F_UNITPARA_BODY = bytearray.fromhex(
     "101b0334020900080b261e1f7f070000000300e800e01e010000000000008150"
@@ -203,3 +212,135 @@ def test_q1e_power_analysis_method_exception(
         expected_energy
     )
     assert device.attributes[DeviceAttributes.realtime_power] == expected_power
+
+
+def _make_q1f_44204_device() -> MideaACDevice:
+    """Create a 00000Q1F subtype 44204 AC device."""
+    return MideaACDevice(
+        name="Test Device",
+        device_id=1,
+        ip_address="192.168.1.1",
+        port=12345,
+        token="AA",
+        key="BB",
+        device_protocol=ProtocolVersion.V3,
+        model="00000Q1F",
+        subtype=44204,
+    )
+
+
+def _b5_electricity_response(raw_value: int) -> bytes:
+    """Wrap a B5 capability reply carrying b5_electricity (0x0216) in a frame."""
+    body = bytearray([0xB5, 0x01, 0x16, 0x02, 0x01, raw_value])
+    header = bytearray([0xAA, 0, 0xAC, 0, 0, 0, 0, 0, 3, 3])
+    header[1] = len(header) + len(body)
+    frame = header + body
+    frame.extend(MessageBase.checksum(frame[1:], MessageChecksum.SUM))
+    return bytes(frame)
+
+
+def test_q1f_44204_bcd_energy() -> None:
+    """Test 00000Q1F subtype 44204 units sending BCD energy decode as BCD."""
+    device = _make_q1f_44204_device()
+    device.process_message(_Q1F_44204_B5_REPLY)
+    # Captured C1 0x44 BCD rollover: 99.91 kWh -> 100.05 kWh -> 117.94 kWh.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00009991 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 99.91
+    assert device.attributes[DeviceAttributes.realtime_power] == 0.0
+
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00010005 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 100.05
+
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00011794 00000000 00000000 000000")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 117.94
+
+
+def test_q1f_44204_bcd_ignores_operating_and_power_non_bcd() -> None:
+    """Test non-BCD bytes in operating consumption or realtime_power stay BCD."""
+    device = _make_q1f_44204_device()
+    device.process_message(_Q1F_44204_B5_REPLY)
+    # Non-BCD bytes in bytes 4-7 (total_operating_consumption) and bytes 12-14
+    # (realtime_power) must not latch binary decoding for energy counters.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00011794 ffffabcd 00000000 0016b7")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 117.94
+
+
+def test_q1f_44204_binary_decimal_only_first_frame() -> None:
+    """Test 00000Q1F subtype 44204 decodes decimal-only binary frames on first reply."""
+    device = _make_q1f_44204_device()
+    # Without b5_electricity == 1, the binary exception applies immediately even
+    # when the first frame contains only decimal nibbles (0-9).
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00000130 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.04
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
+
+
+@pytest.mark.parametrize(
+    ("b5_electricity", "expected_energy", "expected_power"),
+    [
+        pytest.param(0, 3.04, 925.0, id="b5_0_binary_exception"),
+        pytest.param(2, 1.30, 242.2, id="b5_2_energy_stats_bcd"),
+        pytest.param(3, 1.30, 242.2, id="b5_3_energy_stats_bcd"),
+        pytest.param(4, 3.04, 925.0, id="b5_4_energy_stats_binary"),
+        pytest.param(5, 3.04, 925.0, id="b5_5_energy_stats_binary"),
+    ],
+)
+def test_q1f_44204_b5_electricity_precedence(
+    b5_electricity: int,
+    expected_energy: float,
+    expected_power: float,
+) -> None:
+    """Test B5 0x0216 edge values and energy_stats precedence over auto mode."""
+    device = _make_q1f_44204_device()
+    device.process_message(_b5_electricity_response(b5_electricity))
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00000130 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == (
+        expected_energy
+    )
+    assert device.attributes[DeviceAttributes.realtime_power] == expected_power
+
+
+def test_q1f_44204_binary_autodetect_and_latch() -> None:
+    """Test 00000Q1F subtype 44204 with b5_electricity=1 latches binary on A-F."""
+    device = _make_q1f_44204_device()
+    device.process_message(_Q1F_44204_B5_REPLY)
+    # Non-BCD hex nibble (0xC) in total_energy_consumption triggers binary mode.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("0000012c 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.0
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
+
+    # Subsequent all-decimal-nibble frame stays latched in binary mode.
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("00000130 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.04
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
+
+
+def test_power_analysis_auto_latches_to_binary1_with_bcd_default() -> None:
+    """Test power_analysis_auto without binary method latches to BINARY1."""
+    with patch.dict(
+        AC_EXCEPTIONS,
+        {("00000Q1F", 44204): {"power_analysis_auto": True}},
+    ):
+        device = _make_q1f_44204_device()
+    device.process_message(_Q1F_44204_B5_REPLY)
+    device.process_message(
+        _c1_power_response(bytearray.fromhex("0000012c 00000000 00000000 002422")),
+    )
+    assert device.attributes[DeviceAttributes.total_energy_consumption] == 3.0
+    assert device.attributes[DeviceAttributes.realtime_power] == 925.0
