@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """CRC8 calculator."""
 
 crc8_854_table: list[int] = [

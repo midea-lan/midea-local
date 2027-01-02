@@ -1,3 +1,6 @@
+# Copyright 2021 George Zhao and contributors
+# SPDX-License-Identifier: MIT
+
 """Midea local B8 second-generation ("v2") protocol messages.
 
 Newer B8 robot vacuums (Midea cloud plugin SN8 ``750004CE``, models with a
