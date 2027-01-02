@@ -1843,7 +1843,7 @@ class XB5MessageBody(NewProtocolMessageBody):
             caps["energy_setting"] = value in B5_ENERGY_SETTING_VALUES
             caps["energy_bcd"] = value in B5_ENERGY_BCD_VALUES
         if NewProtocolTags.b5_ieco in params:
-            caps["ieco"] = True
+            caps["ieco"] = any(params[NewProtocolTags.b5_ieco])
         if NewProtocolTags.rate_select in params:
             value = params[NewProtocolTags.rate_select][0]
             caps["rate_select"] = value > 0

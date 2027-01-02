@@ -2314,6 +2314,30 @@ class TestMessageACResponse:
         response = MessageACResponse(self.header + body)
         assert not hasattr(response, "ieco_switch")
 
+    def test_message_b5_notify2_0x7e_ieco_payload_length_boundary(self) -> None:
+        """41 payload bytes hold no iECO byte, 42 do (off-by-one guard)."""
+        self.header[9] = 0x05
+        for length, expected in ((41, False), (42, True)):
+            payload = bytearray(length)
+            if length > 41:
+                payload[41] = 0x10
+            body = bytearray([0xB5, 0x01, 0x7E, 0x00, length]) + payload
+            body += bytearray([0x00])  # + CRC
+            response = MessageACResponse(self.header + body)
+            if expected:
+                assert response.ieco_switch is True
+            else:
+                assert not hasattr(response, "ieco_switch")
+
+    def test_message_b5_capabilities_ieco_zero_payload(self) -> None:
+        """A 0x00e3 tag with zero value bytes does not advertise iECO."""
+        self.header[9] = 0x03
+        body = bytearray([0xB5, 0x01, 0xE3, 0x00, 0x02, 0x00, 0x00])
+        body += bytearray([0x00])  # + CRC
+        response = MessageACResponse(self.header + body)
+        caps = getattr(response, "capabilities", {})
+        assert caps["ieco"] is False
+
     def test_message_b5_capabilities_ieco(self) -> None:
         """Capability tag 0x00e3 advertises iECO support (issue #1180)."""
         self.header[9] = 0x03
