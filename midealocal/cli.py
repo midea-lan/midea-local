@@ -20,6 +20,7 @@ from colorlog import ColoredFormatter
 
 from midealocal.cloud import (
     SUPPORTED_CLOUDS,
+    CloudRegion,
     MideaCloud,
     get_default_cloud,
     get_midea_cloud,
@@ -58,6 +59,7 @@ class MideaCLI:
         if not hasattr(self, "session"):
             self.session = aiohttp.ClientSession()
 
+        region = getattr(self.namespace, "region", None)
         if (
             not self.namespace.cloud_name
             or not self.namespace.username
@@ -71,6 +73,7 @@ class MideaCLI:
                 session=self.session,
                 account=default_cloud["username"],
                 password=default_cloud["password"],
+                region=region,
             )
 
         return get_midea_cloud(
@@ -78,6 +81,7 @@ class MideaCLI:
             session=self.session,
             account=self.namespace.username,
             password=self.namespace.password,
+            region=region,
         )
 
     async def _load_devices_cache(self) -> list[object]:
@@ -283,6 +287,8 @@ class MideaCLI:
             "password": self.namespace.password,
             "cloud_name": self.namespace.cloud_name,
         }
+        if region := getattr(self.namespace, "region", None):
+            data["region"] = region
         json_data = json.dumps(data)
         file = get_config_file_path(not self.namespace.user)
         with file.open(mode="w+", encoding="utf-8") as f:
@@ -613,6 +619,13 @@ def main() -> NoReturn:
         type=str,
         help="Set Cloud name",
         choices=SUPPORTED_CLOUDS.keys(),
+    )
+    common_parser.add_argument(
+        "--region",
+        "-r",
+        type=str.lower,
+        help="Set cloud region (default: auto)",
+        choices=[region.value for region in CloudRegion],
     )
     common_parser.add_argument(
         "--log-file",

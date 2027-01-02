@@ -11,11 +11,12 @@ import time
 from asyncio import Lock, sleep
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from enum import StrEnum
 from hashlib import md5
 from http import HTTPStatus
 from pathlib import PurePosixPath, PureWindowsPath
 from secrets import token_hex
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import aiofiles
 from aiohttp import ClientConnectionError, ClientSession, ClientTimeout
@@ -53,6 +54,28 @@ _TRANSIENT_RETRY_BACKOFF_SECONDS = 1.0
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class CloudRegion(StrEnum):
+    """Supported Midea cloud regions."""
+
+    AUTO = "auto"
+    EU = "eu"
+    JP = "jp"
+    RU = "ru"
+    US = "us"
+
+
+_SMARTHOME_REGIONS = (
+    CloudRegion.EU,
+    CloudRegion.JP,
+    CloudRegion.RU,
+    CloudRegion.US,
+)
+_MIDEA_AIR_REGIONS = (
+    CloudRegion.EU,
+    CloudRegion.US,
+)
+
 SUPPORTED_CLOUDS: dict[str, Any] = {
     "美的美居": {
         "class_name": "MeijuCloud",
@@ -65,7 +88,7 @@ SUPPORTED_CLOUDS: dict[str, Any] = {
         "hmac_key": bytes.fromhex(
             format(117390035944627627450677220413733956185864939010425, "x"),
         ).decode(),
-        "api_url": "https://mp-prod.smartmidea.net/mas/v5/app/proxy?alias=",
+        "api_url": "https://mp-prod.smartmidea.net",
     },
     "SmartHome": {
         "class_name": "SmartHomeCloud",
@@ -75,32 +98,37 @@ SUPPORTED_CLOUDS: dict[str, Any] = {
         "hmac_key": bytes.fromhex(
             format(117390035944627627450677220413733956185864939010425, "x"),
         ).decode(),
-        "api_url": "https://mp-prod.appsmb.com/mas/v5/app/proxy?alias=",
+        "api_url": "https://mp{region}-prod.appsmb.com",
+        "regions": _SMARTHOME_REGIONS,
     },
     "Midea Air": {
         "class_name": "MideaAirCloud",
         "app_id": "1117",
         "app_key": "ff0cf6f5f0c3471de36341cab3f7a9af",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
+        "regions": _MIDEA_AIR_REGIONS,
     },
     "NetHome Plus": {
         "default": True,
         "class_name": "MideaAirCloud",
         "app_id": "1017",
         "app_key": "3742e9e5842d4ad59c2db887e12449f9",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
+        "regions": _MIDEA_AIR_REGIONS,
     },
     "Ariston Clima": {
         "class_name": "MideaAirCloud",
         "app_id": "1005",
         "app_key": "434a209a5ce141c3b726de067835d7f0",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
+        "regions": _MIDEA_AIR_REGIONS,
     },
     "OS Comfort": {
         "class_name": "MideaAirCloud",
         "app_id": "1114",
         "app_key": "02021a881e4d4b21d7fed806719e5440",
-        "api_url": "https://mapp.appsmb.com",  # codespell:ignore
+        "api_url": "https://mapp{region}.appsmb.com",  # codespell:ignore
+        "regions": _MIDEA_AIR_REGIONS,
     },
     "Toshiba Iolife": {
         "class_name": "ToshibaIOLife",
@@ -136,6 +164,53 @@ def get_default_cloud() -> str:
         if value.get("default"):
             return key
     raise ElementMissing
+
+
+def _normalize_region(region: str | None) -> CloudRegion:
+    """Normalize a region string or None to a CloudRegion enum value."""
+    if region is None or not region.strip():
+        return CloudRegion.AUTO
+    normalized = region.strip().lower()
+    try:
+        return CloudRegion(normalized)
+    except ValueError:
+        _LOGGER.warning(
+            "Unsupported cloud region '%s'; falling back to default API URL.",
+            region,
+        )
+        return CloudRegion.AUTO
+
+
+def _resolve_cloud_api_url(
+    cloud_name: str,
+    region: str | None = None,
+) -> tuple[str, bool]:
+    """Return the API URL for a cloud and whether a region was applied."""
+    resolved_region = _normalize_region(region)
+    cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
+    api_url_template = cast("str", cloud_data["api_url"])
+
+    if resolved_region in cloud_data.get("regions", ()):
+        return api_url_template.format(region=f"-{resolved_region}"), True
+
+    if resolved_region != CloudRegion.AUTO:
+        _LOGGER.warning(
+            "Region '%s' is not configured for cloud '%s'; "
+            "falling back to default API URL.",
+            resolved_region,
+            cloud_name,
+        )
+    return api_url_template.format(region=""), False
+
+
+def get_cloud_regions(cloud_name: str | None = None) -> list[CloudRegion]:
+    """Return supported regions for the given cloud name."""
+    if cloud_name is None:
+        return list(CloudRegion)
+    if cloud_name not in SUPPORTED_CLOUDS:
+        raise ElementMissing(f"Unsupported Cloud specified: {cloud_name}")
+    cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
+    return [CloudRegion.AUTO, *cloud_data.get("regions", ())]
 
 
 def get_preset_account_cloud() -> dict[str, str]:
@@ -222,6 +297,8 @@ def _redact_data(data: str) -> str:
 class MideaCloud:
     """Midea Cloud."""
 
+    _API_PATH: ClassVar[str] = "/mas/v5/app/proxy"
+
     def __init__(
         self,
         session: ClientSession,
@@ -280,7 +357,10 @@ class MideaCloud:
                 {"stamp": datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")},
             )
         random = str(int(time.time()))
-        url = str(URL(self._api_url).update_query(alias=endpoint))
+        base_url = URL(self._api_url)
+        if base_url.path in {"", "/"}:
+            base_url = base_url.with_path(self._API_PATH)
+        url = str(base_url.update_query(alias=endpoint))
         dump_data = json.dumps(data)
         sign = self._security.sign("", dump_data, random)
         header.update(
@@ -578,9 +658,11 @@ class MeijuCloud(MideaCloud):
         session: ClientSession,
         account: str,
         password: str,
+        region: str | None = None,
     ) -> None:
         """Initialize Meiju Cloud."""
         cloud_data = SUPPORTED_CLOUDS[cloud_name]
+        api_url, _ = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MeijuCloudSecurity(
@@ -592,7 +674,7 @@ class MeijuCloud(MideaCloud):
             app_key=cloud_data["app_key"],
             account=account,
             password=password,
-            api_url=cloud_data["api_url"],
+            api_url=api_url,
         )
 
     async def login(self) -> bool:
@@ -869,9 +951,11 @@ class SmartHomeCloud(MideaCloud):
         session: ClientSession,
         account: str,
         password: str,
+        region: str | None = None,
     ) -> None:
         """Initialize MSmart Cloud."""
         cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
+        api_url, self._explicit_region = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MSmartCloudSecurity(
@@ -883,7 +967,7 @@ class SmartHomeCloud(MideaCloud):
             app_key=cloud_data["app_key"],
             account=account,
             password=password,
-            api_url=cloud_data["api_url"],
+            api_url=api_url,
         )
         self._auth_base = base64.b64encode(
             f"{self._app_key}:{cloud_data['iot_key']}".encode(
@@ -939,7 +1023,8 @@ class SmartHomeCloud(MideaCloud):
 
     async def login(self) -> bool:
         """Authenticate to MSmart Cloud."""
-        await self._re_route()
+        if not self._explicit_region:
+            await self._re_route()
         if login_id := await self._get_login_id():
             self._login_id = login_id
             iot_data = self._make_general_data()
@@ -1092,9 +1177,11 @@ class MideaAirCloud(MideaCloud):
         session: ClientSession,
         account: str,
         password: str,
+        region: str | None = None,
     ) -> None:
         """Initialize Midea Air Cloud."""
         cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
+        api_url, _ = _resolve_cloud_api_url(cloud_name, region)
         super().__init__(
             session=session,
             security=MideaAirSecurity(login_key=cloud_data["app_key"]),
@@ -1102,7 +1189,7 @@ class MideaAirCloud(MideaCloud):
             app_key=cloud_data["app_key"],
             account=account,
             password=password,
-            api_url=cloud_data["api_url"],
+            api_url=api_url,
         )
         self._session_id: str | None = None
 
@@ -1293,6 +1380,7 @@ class ToshibaIOLife(MideaAirCloud):
         session: ClientSession,
         account: str,
         password: str,
+        region: str | None = None,
     ) -> None:
         """Initialize Toshiba IOLife cloud."""
         super().__init__(
@@ -1300,6 +1388,7 @@ class ToshibaIOLife(MideaAirCloud):
             session=session,
             account=account,
             password=password,
+            region=region,
         )
         cloud_data = cast("dict[str, Any]", SUPPORTED_CLOUDS[cloud_name])
         self._app_version: str = cloud_data["app_version"]
@@ -1395,6 +1484,7 @@ def get_midea_cloud(
     session: ClientSession,
     account: str,
     password: str,
+    region: str | None = None,
 ) -> MideaCloud:
     """Get Midea Cloud implementation."""
     if cloud_name not in SUPPORTED_CLOUDS:
@@ -1410,5 +1500,6 @@ def get_midea_cloud(
             session=session,
             account=account,
             password=password,
+            region=region,
         ),
     )

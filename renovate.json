@@ -33,6 +33,17 @@
         "\\s-\\s(?<depName>[A-Za-z0-9][A-Za-z0-9._-]*)==(?<currentValue>[^\\s#]+)"
       ],
       "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
+      "description": "Keep the devcontainer feature lock file in step with the feature releases",
+      "managerFilePatterns": [".devcontainer/devcontainer-lock.json"],
+      "matchStrings": [
+        "\"(?<depName>ghcr\\.io/devcontainers/features/[^\":]+):\\d+\":\\s*\\{\\s*\"version\":\\s*\"(?<currentValue>[^\"]+)\",\\s*\"resolved\":\\s*\"[^\"@]+@(?<currentDigest>sha256:[a-f0-9]+)\",\\s*\"integrity\":\\s*\"sha256:[a-f0-9]+\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver",
+      "autoReplaceStringTemplate": "\"{{{depName}}}:{{{newMajor}}}\": {\n      \"version\": \"{{{newValue}}}\",\n      \"resolved\": \"{{{depName}}}@{{{newDigest}}}\",\n      \"integrity\": \"{{{newDigest}}}\""
     }
   ],
   "packageRules": [
@@ -83,6 +94,12 @@
       "matchPackageNames": ["mcr.microsoft.com/devcontainers/python"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
+    },
+    {
+      "description": "A feature's tag in devcontainer.json and its lock file entry are updated together",
+      "matchDepNames": ["ghcr.io/devcontainers/features/**"],
+      "groupName": "devcontainer features",
+      "automerge": true
     }
   ],
   "lockFileMaintenance": {
