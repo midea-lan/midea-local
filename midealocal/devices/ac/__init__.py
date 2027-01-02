@@ -1063,7 +1063,7 @@ class MideaACDevice(MideaClimateDevice):
         """
         reading = getattr(message, "ieco_switch", None)
         has_reading = reading is not None
-        if reading is not None:
+        if has_reading:
             self._ieco_switch = reading
         if not self._capabilities.get("ieco") or self._ieco_switch is None:
             return {}
@@ -1595,6 +1595,20 @@ class MideaACDevice(MideaClimateDevice):
             # the requested value is not cached.
             return not (attr == DeviceAttributes.eco_mode and self._ieco_reported)
         return False
+
+    @override
+    def set_preset_mode(self, preset_mode: str) -> None:
+        """Set a preset, keeping the 0x7e-confirmed ECO state on iECO units."""
+        if not self._ieco_reported:
+            super().set_preset_mode(preset_mode)
+            return
+        # The base class caches the preset flags optimistically, but an iECO
+        # unit only confirms ECO through its 0x7e notification.
+        confirmed = self._attributes[DeviceAttributes.eco_mode]
+        try:
+            super().set_preset_mode(preset_mode)
+        finally:
+            self._attributes[DeviceAttributes.eco_mode] = confirmed
 
     @override
     def set_target_temperature(

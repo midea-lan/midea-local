@@ -1518,6 +1518,31 @@ class TestMideaACDevice:
         device._c0_eco_mode = False
         assert device._make_subprotocol_message_set().eco_mode is False
 
+    @pytest.mark.parametrize("preset", ["eco", "none", "boost"])
+    @pytest.mark.parametrize("reading", ["ON", "OFF"])
+    def test_ieco_set_preset_mode_keeps_confirmed_eco(
+        self, preset: str, reading: str
+    ) -> None:
+        """Presets must not overwrite the 0x7e-confirmed ECO state on iECO."""
+        device = self._ieco_device_with_reading(getattr(TestACMessageIeco, reading))
+        confirmed = reading == "ON"
+        with patch.object(device, "build_send"):
+            device.set_preset_mode(preset)
+        assert device.attributes[DeviceAttributes.eco_mode] is confirmed
+
+    @pytest.mark.parametrize(
+        ("preset", "expected"), [("eco", True), ("none", False), ("boost", False)]
+    )
+    def test_non_ieco_set_preset_mode_is_optimistic(
+        self, preset: str, expected: bool
+    ) -> None:
+        """Without iECO the preset keeps its optimistic ECO caching."""
+        device = self._make_device("00000Q1B", 44204)
+        device._attributes[DeviceAttributes.eco_mode] = preset == "none"
+        with patch.object(device, "build_send"):
+            device.set_preset_mode(preset)
+        assert device.attributes[DeviceAttributes.eco_mode] is expected
+
     def test_non_ieco_eco_write_is_cached(self) -> None:
         """Without iECO, an ECO write is cached as the eco_mode attribute."""
         device = self._make_device("00000Q1B", 44204)
