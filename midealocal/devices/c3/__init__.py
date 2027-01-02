@@ -82,6 +82,11 @@ class DeviceAttributes(StrEnum):
     temp_tw_in = "temp_tw_in"
     temp_tw_out = "temp_tw_out"
     instant_power0 = "instant_power0"
+    comp_run_freq = "comp_run_freq"
+    fan_speed = "fan_speed"
+    temp_tp = "temp_tp"
+    pressure_high = "pressure_high"
+    odu_comp_current = "odu_comp_current"
     silent_mode = "silent_mode"
     silent_level = "silent_level"
     eco_mode = "eco_mode"
@@ -174,6 +179,11 @@ class MideaC3Device(MideaClimateDevice):
                 DeviceAttributes.temp_tw_in: None,
                 DeviceAttributes.temp_tw_out: None,
                 DeviceAttributes.instant_power0: None,
+                DeviceAttributes.comp_run_freq: None,
+                DeviceAttributes.fan_speed: None,
+                DeviceAttributes.temp_tp: None,
+                DeviceAttributes.pressure_high: None,
+                DeviceAttributes.odu_comp_current: None,
                 DeviceAttributes.error_code: 0,
             },
         )
