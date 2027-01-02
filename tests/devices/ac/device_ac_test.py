@@ -1508,7 +1508,7 @@ class TestMideaACDevice:
     ) -> None:
         """Presets must not overwrite the 0x7e-confirmed ECO state on iECO."""
         device = self._ieco_device_with_reading(
-            (_IECO_NOTIFY_ON if reading == "ON" else _IECO_NOTIFY_OFF)
+            _IECO_NOTIFY_ON if reading == "ON" else _IECO_NOTIFY_OFF
         )
         confirmed = reading == "ON"
         with patch.object(device, "build_send"):
