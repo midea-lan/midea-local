@@ -2325,7 +2325,7 @@ class TestMessageACResponse:
             body += bytearray([0x00])  # + CRC
             response = MessageACResponse(self.header + body)
             if expected:
-                assert response.ieco_switch is True
+                assert getattr(response, "ieco_switch", None) is True
             else:
                 assert not hasattr(response, "ieco_switch")
 
