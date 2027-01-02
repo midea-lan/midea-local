@@ -1,5 +1,12 @@
 # Changelog
 
+## [15.7.1](https://github.com/midea-lan/midea-local/compare/v15.7.0...v15.7.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **c3:** read outdoor temperature from the polled UNITPARA reply ([#1169](https://github.com/midea-lan/midea-local/issues/1169)) ([@chemelli74](https://github.com/chemelli74)) ([1ad9992](https://github.com/midea-lan/midea-local/commit/1ad9992696aca582913d2118a4dd9041757e52a2))
+
 ## [15.7.0](https://github.com/midea-lan/midea-local/compare/v15.6.0...v15.7.0) (2027-01-02)
 
 
