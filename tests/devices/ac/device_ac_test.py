@@ -85,17 +85,21 @@ _Q1F_FOLLOW_ME_REPLY = bytes.fromhex(
 )
 
 
-class TestACMessageIeco:
-    """Captured B5 0x7e notifications from issue #1180."""
-
-    ON = (
-        "aa43ac00000000000805b5017e00326a1b40667f7f003f0000000000000000000000000000"
-        "0020000000000000000066000000000000006810800000000000006401ee65"
-    )
-    OFF = (
-        "aa43ac00000000000805b5017e00326b1b40667f7f003f0000000000000000000000000000"
-        "0020000000000000000066000000000000006708000000000000006437ddc8"
-    )
+# Captured B5 0x7e notifications from issue #1180.
+_IECO_NOTIFY_ON = (
+    "aa43ac00000000000805b5017e00326a1b40667f7f003f0000000000000000000000000000"
+    "0020000000000000000066000000000000006810800000000000006401ee65"
+)
+_IECO_NOTIFY_OFF = (
+    "aa43ac00000000000805b5017e00326b1b40667f7f003f0000000000000000000000000000"
+    "0020000000000000000066000000000000006708000000000000006437ddc8"
+)
+_IECO_CAPS = bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08]) + bytearray(
+    [0x12, 0x02, 0x01, 0x00]
+)
+_C0_ECO_CLEAR = (
+    "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004000000000ae226"
+)
 
 
 class TestMideaACDevice:
@@ -1409,90 +1413,69 @@ class TestMideaACDevice:
         """ECO is read from the 0x7e notification on iECO units (issue #1180)."""
         device = self._make_device("00000Q1B", 44204)
         caps = device.process_message(
-            self._response(
-                bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08])
-                + bytearray([0x12, 0x02, 0x01, 0x00]),
-            ),
+            self._response(_IECO_CAPS),
         )
         assert device._capabilities["ieco"] is True
         assert caps["capabilities"]["ieco"] is True
 
         status = device.process_message(
-            bytes.fromhex(TestACMessageIeco.ON),
+            bytes.fromhex(_IECO_NOTIFY_ON),
         )
         assert status[DeviceAttributes.eco_mode.value] is True
         assert device.attributes[DeviceAttributes.eco_mode] is True
 
         # The unchanged C0 status (ECO bit always clear) must not reset it.
-        c0 = bytes.fromhex(
-            "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
-            "000000000ae226",
-        )
-        device.process_message(c0)
+        device.process_message(bytes.fromhex(_C0_ECO_CLEAR))
         assert device.attributes[DeviceAttributes.eco_mode] is True
 
-        status = device.process_message(bytes.fromhex(TestACMessageIeco.OFF))
+        status = device.process_message(bytes.fromhex(_IECO_NOTIFY_OFF))
         assert status[DeviceAttributes.eco_mode.value] is False
 
     def test_process_message_0x7e_ieco_ignored_without_capability(self) -> None:
         """Without the 0x00e3 capability the 0x7e byte does not change ECO."""
         device = self._make_device("00000Q1B", 44204)
-        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        device.process_message(bytes.fromhex(_IECO_NOTIFY_ON))
         assert device.attributes[DeviceAttributes.eco_mode] is False
 
     def test_process_message_ieco_reading_before_capability_is_applied(self) -> None:
         """An ON 0x7e reading seen before capability 0x00e3 is kept and applied."""
         device = self._make_device("00000Q1B", 44204)
-        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        device.process_message(bytes.fromhex(_IECO_NOTIFY_ON))
         assert device.attributes[DeviceAttributes.eco_mode] is False
         status = device.process_message(
-            self._response(
-                bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08])
-                + bytearray([0x12, 0x02, 0x01, 0x00]),
-            ),
+            self._response(_IECO_CAPS),
         )
         assert status[DeviceAttributes.eco_mode.value] is True
         assert device.attributes[DeviceAttributes.eco_mode] is True
         # The C0 ECO bit (always clear on these units) must not override it.
         device.process_message(
-            bytes.fromhex(
-                "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
-                "000000000ae226",
-            ),
+            bytes.fromhex(_C0_ECO_CLEAR),
         )
         assert device.attributes[DeviceAttributes.eco_mode] is True
 
-    _IECO_CAPS = bytearray([0xB5, 0x02, 0xE3, 0x00, 0x02, 0x08, 0x08]) + bytearray(
-        [0x12, 0x02, 0x01, 0x00]
-    )
-    _C0_ECO_CLEAR = (
-        "aa28ac00000000000803c00149667f7f003f00000067710d00790000000000000004"
-        "000000000ae226"
-    )
-
     def _ieco_device_with_reading(self, reading: str) -> MideaACDevice:
         device = self._make_device("00000Q1B", 44204)
-        device.process_message(self._response(self._IECO_CAPS))
+        device.process_message(self._response(_IECO_CAPS))
         device.process_message(bytes.fromhex(reading))
         return device
 
     def test_ieco_eco_write_is_not_cached_until_0x7e_reading(self) -> None:
         """An ECO write ignored by an iECO unit must not stay reported."""
-        device = self._ieco_device_with_reading(TestACMessageIeco.OFF)
+        device = self._ieco_device_with_reading(_IECO_NOTIFY_OFF)
         assert device.attributes[DeviceAttributes.eco_mode] is False
         with patch.object(device, "build_send") as mock_build_send:
             device.set_attribute(DeviceAttributes.eco_mode.value, True)
             assert mock_build_send.call_args[0][0].eco_mode is True
         assert device.attributes[DeviceAttributes.eco_mode] is False
-        device.process_message(bytes.fromhex(self._C0_ECO_CLEAR))
+        device.process_message(bytes.fromhex(_C0_ECO_CLEAR))
         assert device.attributes[DeviceAttributes.eco_mode] is False
-        device.process_message(bytes.fromhex(TestACMessageIeco.ON))
+        device.process_message(bytes.fromhex(_IECO_NOTIFY_ON))
         assert device.attributes[DeviceAttributes.eco_mode] is True
 
     def test_ieco_on_does_not_set_classic_eco_bit_in_other_commands(self) -> None:
         """With iECO on, unrelated commands keep the last C0 ECO bit (clear)."""
-        device = self._ieco_device_with_reading(TestACMessageIeco.ON)
-        device.process_message(bytes.fromhex(self._C0_ECO_CLEAR))
+        device = self._ieco_device_with_reading(_IECO_NOTIFY_ON)
+        device.process_message(bytes.fromhex(_C0_ECO_CLEAR))
         assert device.attributes[DeviceAttributes.eco_mode] is True
         assert device.make_message_set().eco_mode is False
         with patch.object(device, "build_send") as mock_build_send:
@@ -1501,7 +1484,7 @@ class TestMideaACDevice:
 
     def test_ieco_on_sends_classic_eco_bit_from_last_c0_reading(self) -> None:
         """With iECO on, general writes send the last C0 ECO bit (set)."""
-        device = self._ieco_device_with_reading(TestACMessageIeco.ON)
+        device = self._ieco_device_with_reading(_IECO_NOTIFY_ON)
         device._c0_eco_mode = True
         assert device.attributes[DeviceAttributes.eco_mode] is True
         assert device.make_message_set().eco_mode is True
@@ -1511,7 +1494,7 @@ class TestMideaACDevice:
 
     def test_ieco_subprotocol_message_eco_follows_c0_bit(self) -> None:
         """Sub-protocol writes on iECO follow the C0 bit, not the 0x7e switch."""
-        device = self._ieco_device_with_reading(TestACMessageIeco.OFF)
+        device = self._ieco_device_with_reading(_IECO_NOTIFY_OFF)
         device._used_subprotocol = True
         device._c0_eco_mode = True
         assert device._make_subprotocol_message_set().eco_mode is True
@@ -1524,7 +1507,9 @@ class TestMideaACDevice:
         self, preset: str, reading: str
     ) -> None:
         """Presets must not overwrite the 0x7e-confirmed ECO state on iECO."""
-        device = self._ieco_device_with_reading(getattr(TestACMessageIeco, reading))
+        device = self._ieco_device_with_reading(
+            (_IECO_NOTIFY_ON if reading == "ON" else _IECO_NOTIFY_OFF)
+        )
         confirmed = reading == "ON"
         with patch.object(device, "build_send"):
             device.set_preset_mode(preset)
