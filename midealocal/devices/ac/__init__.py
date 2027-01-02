@@ -1002,7 +1002,8 @@ class MideaACDevice(MideaClimateDevice):
             has_fresh_air = True
             return value
 
-        def _skip_c0_eco_if_ieco(value: AttrValue) -> AttrValue | SkipAttribute:
+        def _skip_classic_eco_if_ieco(value: AttrValue) -> AttrValue | SkipAttribute:
+            # Classic ECO bit carried by C0 and A0 (notify2) frames.
             self._c0_eco_mode = bool(value)
             return SKIP_ATTRIBUTE if self._ieco_reported else value
 
@@ -1017,7 +1018,7 @@ class MideaACDevice(MideaClimateDevice):
                         STALE_C0_TEMPERATURE_ATTRIBUTES,
                         _skip_if_stale_temperature,
                     ),
-                    DeviceAttributes.eco_mode: _skip_c0_eco_if_ieco,
+                    DeviceAttributes.eco_mode: _skip_classic_eco_if_ieco,
                     DeviceAttributes.fresh_air_power: _translate_fresh_air_power,
                     DeviceAttributes.wind_lr_angle: MideaACDevice._wind_lr_angles.get,
                     DeviceAttributes.wind_ud_angle: MideaACDevice._wind_ud_angles.get,
@@ -1061,6 +1062,8 @@ class MideaACDevice(MideaClimateDevice):
         Only units whose B5 capabilities advertise iECO (tag 0x00e3) are
         affected; other devices keep the classic C0 ECO bit.
         """
+        # B1 0x00E3 is not polled at startup (deferred to the write-path
+        # follow-up), so eco_mode stays False until a 0x7e notification.
         reading = getattr(message, "ieco_switch", None)
         has_reading = reading is not None
         if has_reading:
