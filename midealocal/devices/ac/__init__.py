@@ -1606,6 +1606,8 @@ class MideaACDevice(MideaClimateDevice):
         """Set a preset, keeping the 0x7e-confirmed ECO state on iECO units."""
         if not self._ieco_reported:
             super().set_preset_mode(preset_mode)
+            # The first 0x7e reading may arrive before "none" cancels ECO.
+            self._ieco_eco_pending = preset_mode == MideaPreset.ECO
             return
         # The base class caches the preset flags optimistically, but an iECO
         # unit only confirms ECO through its 0x7e notification.

@@ -1525,6 +1525,17 @@ class TestMideaACDevice:
         assert sent == [True, False]
         assert device.attributes[DeviceAttributes.eco_mode] is False
 
+    def test_ieco_eco_then_first_reading_then_none_sends_eco_off(self) -> None:
+        """An ECO request made before the first 0x7e reading can still be cancelled."""
+        device = self._make_device("00000Q1B", 44204)
+        device.process_message(self._response(_IECO_CAPS))
+        with patch.object(device, "build_send") as mock_build_send:
+            device.set_preset_mode("eco")
+            device.process_message(bytes.fromhex(_IECO_NOTIFY_OFF))
+            device.set_preset_mode("none")
+        sent = [call.args[0].eco_mode for call in mock_build_send.call_args_list]
+        assert sent == [True, False]
+
     @pytest.mark.parametrize(
         ("preset", "expected"), [("eco", True), ("none", False), ("boost", False)]
     )
