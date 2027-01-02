@@ -535,7 +535,7 @@ class TestMideaC3Device:
         assert self.device.attributes[DeviceAttributes.outdoor_temperature] == -6.0
 
     def test_process_unitpara_exposes_extra_diagnostics(self) -> None:
-        """Test the polled UNITPARA reply fills fan, discharge temp, pressure, current."""
+        """Test the polled UNITPARA reply fills the extra diagnostic values."""
         body = bytearray(92)
         body[0] = 0x10
         body[3] = 64  # fan_speed / 10

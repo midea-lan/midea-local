@@ -546,9 +546,9 @@ class TestMessageC3Response:
         assert hasattr(response, "total_electricity0")
         assert response.total_electricity0 == 10 / energy_div
         # Mirrored only when unscaled, so it never disagrees with the 0x04 value.
-        assert hasattr(response, "total_energy_consumption") == (energy_div == 1)
-        if energy_div == 1:
-            assert response.total_energy_consumption == 10
+        assert getattr(response, "total_energy_consumption", None) == (
+            10 if energy_div == 1 else None
+        )
         assert hasattr(response, "total_thermal0")
         assert response.total_thermal0 == 250 / energy_div
         assert hasattr(response, "heat_elec_total_consum0")
