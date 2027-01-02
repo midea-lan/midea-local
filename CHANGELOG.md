@@ -1,5 +1,27 @@
 # Changelog
 
+## [15.7.0](https://github.com/midea-lan/midea-local/compare/v15.6.0...v15.7.0) (2027-01-02)
+
+
+### Features
+
+* **ac:** support Toshiba IoLife units ([#943](https://github.com/midea-lan/midea-local/issues/943)) ([@audunmg](https://github.com/audunmg)) ([9281cb5](https://github.com/midea-lan/midea-local/commit/9281cb5327511b07747aa9bab92e5a4cb16b3dea))
+* **cc:** per-louver angle control for 0xFE panels ([#1154](https://github.com/midea-lan/midea-local/issues/1154)) ([@omrij](https://github.com/omrij)) ([855379e](https://github.com/midea-lan/midea-local/commit/855379e215ec989077c8eb4c487fd4d1f9e073cd))
+* **cloud:** add cloud region selection ([#1152](https://github.com/midea-lan/midea-local/issues/1152)) ([@rokam](https://github.com/rokam)) ([1d666c0](https://github.com/midea-lan/midea-local/commit/1d666c09dfcf0043197509f48cd732002e548770))
+
+
+### Bug Fixes
+
+* **a1:** keep tank_full for 00000Q1C, drop only the tank level ([#1168](https://github.com/midea-lan/midea-local/issues/1168)) ([@chemelli74](https://github.com/chemelli74)) ([b3b1f47](https://github.com/midea-lan/midea-local/commit/b3b1f47c9390674d84e023277232bdd258616254))
+* **ac:** decode 00000Q1E realtime power and energy as binary ([#1194](https://github.com/midea-lan/midea-local/issues/1194)) (@Rustam751) ([04a6a04](https://github.com/midea-lan/midea-local/commit/04a6a048b1c5b5f0709e479b5a390b146ec74523))
+* **ac:** do not expose the always-zero 00000Q18 realtime power ([#1170](https://github.com/midea-lan/midea-local/issues/1170)) ([@chemelli74](https://github.com/chemelli74)) ([4377bda](https://github.com/midea-lan/midea-local/commit/4377bda551297158cafbabcfbe1305ca70d7e321))
+* **ac:** read C0 target temperature below 17 °C from byte 13 ([#1140](https://github.com/midea-lan/midea-local/issues/1140)) ([@mccalpink](https://github.com/mccalpink)) ([de15899](https://github.com/midea-lan/midea-local/commit/de158998c1fd5b0476539b4938c9b29a4566583c))
+* **c3:** scale UNITPARA power/energy fields and fix byte offsets ([#1162](https://github.com/midea-lan/midea-local/issues/1162)) ([@rokam](https://github.com/rokam)) ([184fc18](https://github.com/midea-lan/midea-local/commit/184fc18381ee2c825272629a89453549fa392a46))
+* **cc:** send the requested fan speed from set_fan_mode ([#1153](https://github.com/midea-lan/midea-local/issues/1153)) ([@omrij](https://github.com/omrij)) ([1599803](https://github.com/midea-lan/midea-local/commit/15998032ee3498a5d21d0c335a315475354471ee))
+* **deps:** update dependency platformdirs to v4.15.1 ([#1143](https://github.com/midea-lan/midea-local/issues/1143)) ([@renovate](https://github.com/renovate)[bot]) ([bed290a](https://github.com/midea-lan/midea-local/commit/bed290a213083febd326db645c262ba5bd2672fc))
+* **deps:** update dependency platformdirs to v4.16.0 ([#1160](https://github.com/midea-lan/midea-local/issues/1160)) ([@renovate](https://github.com/renovate)[bot]) ([e9ce069](https://github.com/midea-lan/midea-local/commit/e9ce0695d8dc7cde60c27f39cf2e4047a4a34f1a))
+* **fd:** align set and status layout with the 202Z3119 lua ([#1171](https://github.com/midea-lan/midea-local/issues/1171)) ([@chemelli74](https://github.com/chemelli74)) ([3c5c051](https://github.com/midea-lan/midea-local/commit/3c5c051421a48df2f19c67715bc63306a31e7e55))
+
 ## [15.6.0](https://github.com/midea-lan/midea-local/compare/v15.5.0...v15.6.0) (2026-12-13)
 
 
