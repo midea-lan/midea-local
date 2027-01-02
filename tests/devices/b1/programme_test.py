@@ -58,9 +58,10 @@ def x01_response(mode: int, variant: int) -> bytes:
         (95, 1, "air_baking"),
     ],
 )
-def test_program_mapping(mode: int, variant: int, program: str) -> None:
+@pytest.mark.parametrize("subtype", [0, 1])
+def test_program_mapping(mode: int, variant: int, program: str, subtype: int) -> None:
     """Map each observed mode and variant to its programme name."""
-    device = make_device()
+    device = make_device(subtype=subtype)
     updates = device.process_message(x01_response(mode, variant))
 
     assert device.attributes[DeviceAttributes.mode] == mode
@@ -74,7 +75,7 @@ def test_program_mapping(mode: int, variant: int, program: str) -> None:
         ("711001F5", 0, 83, 2),
         ("711001F5", 0, 0, 0),
         ("711001CJ", 0, 83, 1),
-        ("711001F5", 1, 83, 1),
+        ("711001F5", 2, 83, 1),
     ],
 )
 def test_unmapped_program(
